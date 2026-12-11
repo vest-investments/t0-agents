@@ -130,6 +130,10 @@ class TestAgentConfig:
         cfg = AgentConfig(name="a", function_name="f", tool_timeout=None)
         assert cfg.tool_timeout is None
 
+    def test_zero_max_parallel_tools_raises(self) -> None:
+        with pytest.raises(ConfigurationError, match="max_parallel_tools"):
+            AgentConfig(name="a", function_name="f", max_parallel_tools=0)
+
 
 # ---------------------------------------------------------------------------
 # TestAgent — construction and field forwarding

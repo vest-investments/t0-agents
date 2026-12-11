@@ -276,6 +276,7 @@ async def _execute_tool_calls_detailed(
     timeout: float | None = 30.0,
     *,
     parallel: bool = False,
+    max_parallel: int | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> list[_ToolOutcome]:
     """Execute every ``ToolCall`` in ``content_blocks`` and return each full
@@ -284,19 +285,26 @@ async def _execute_tool_calls_detailed(
     Shared core behind the public ``execute_tool_calls`` /
     ``execute_tool_calls_parallel`` (which project to ``.result``) and the
     streaming loop (which also reads ``.structured``). ``parallel`` dispatches
-    via ``asyncio.gather`` for I/O-bound tools; non-``ToolCall`` blocks are
-    skipped.
+    via ``asyncio.gather`` for I/O-bound tools, with at most ``max_parallel``
+    calls in flight when it is set; non-``ToolCall`` blocks are skipped.
     """
     tool_calls = [b for b in content_blocks if isinstance(b, ToolCall)]
     if not tool_calls:
         return []
     if parallel:
-        return await asyncio.gather(
-            *[
-                _execute_single_tool_call(tool_provider, tc, timeout, progress_callback)
-                for tc in tool_calls
-            ]
-        )
+        slots = asyncio.Semaphore(max_parallel) if max_parallel is not None else None
+
+        async def dispatch(tc: ToolCall) -> _ToolOutcome:
+            if slots is None:
+                return await _execute_single_tool_call(
+                    tool_provider, tc, timeout, progress_callback
+                )
+            async with slots:
+                return await _execute_single_tool_call(
+                    tool_provider, tc, timeout, progress_callback
+                )
+
+        return await asyncio.gather(*[dispatch(tc) for tc in tool_calls])
     return [
         await _execute_single_tool_call(tool_provider, tc, timeout, progress_callback)
         for tc in tool_calls
@@ -363,6 +371,7 @@ async def run_agent(
     max_turns: int = 20,
     tool_timeout: float | None = 30.0,
     parallel_tools: bool = False,
+    max_parallel_tools: int | None = None,
     terminal_tools: tuple[str, ...] = (),
     replay_thoughts: bool = False,
     dryrun: bool = False,
@@ -420,6 +429,9 @@ async def run_agent(
             applies to foreground execution.
         parallel_tools: If ``True``, dispatch tool calls via ``asyncio.gather``
             (``execute_tool_calls_parallel``); otherwise sequential.
+        max_parallel_tools: Under ``parallel_tools``, the most tool calls
+            of one round in flight at once; the rest wait for a slot.
+            ``None`` (the default) dispatches the whole round at once.
         terminal_tools: Tool names or :mod:`fnmatch` globs whose execution
             completes the assistant's reply.  A round calling only these,
             with no errored result and text of its own, ends the loop
@@ -645,6 +657,7 @@ async def run_agent(
             response.content,
             tool_timeout,
             parallel=parallel_tools,
+            max_parallel=max_parallel_tools,
             progress_callback=progress_callback,
         )
         await complete_tool_round(

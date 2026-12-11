@@ -109,6 +109,11 @@ class AgentConfig:
             disable the per-call timeout entirely — required when a tool
             can block on human elicitation longer than any fixed budget.
         parallel_tools: Dispatch tool calls via ``asyncio.gather`` when ``True``.
+        max_parallel_tools: Under ``parallel_tools``, the most tool calls of
+            one round in flight at once; the rest wait for a slot.  ``None``
+            (the default) dispatches the whole round at once.  Bounds the
+            fan-out a single model response can cause; pair it with
+            :func:`~t0_agents.guardrails.max_tool_calls` to bound the run.
         terminal_tools: Tool names (or :mod:`fnmatch` globs) whose
             execution completes the assistant's reply.  When a round
             calls only these, none of the results errors, and the round
@@ -234,6 +239,7 @@ class AgentConfig:
     terminal_tools: tuple[str, ...] = ()
     replay_thoughts: bool = False
     usage_ledger: UsageLedger | None = None
+    max_parallel_tools: int | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -268,6 +274,11 @@ class AgentConfig:
             raise ConfigurationError(
                 f"AgentConfig.tool_timeout must be positive or None, "
                 f"got {self.tool_timeout}"
+            )
+        if self.max_parallel_tools is not None and self.max_parallel_tools < 1:
+            raise ConfigurationError(
+                f"AgentConfig.max_parallel_tools must be at least 1 or None, "
+                f"got {self.max_parallel_tools}"
             )
         if self.memory_strategy not in _VALID_MEMORY_STRATEGIES:
             raise ConfigurationError(

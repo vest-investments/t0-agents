@@ -12,6 +12,7 @@ import asyncio
 from typing import Any, cast
 from uuid import uuid4
 
+import pytest
 from fastmcp.client.client import CallToolResult
 from mcp.types import Tool as MCPTool
 from tensorzero import AsyncTensorZeroGateway, Text, Thought, ToolCall
@@ -28,7 +29,9 @@ from tests._fake_t0 import (
     FakeT0,
     chat_chunk,
     final_chunk,
+    text_chunk,
     thought_chunk,
+    tool_call_chunk,
 )
 
 # ---------------------------------------------------------------------------
@@ -202,6 +205,48 @@ class TestAgentParity:
         assert [r.name for r in last["content"]] == ["add", "greet"]
         # Concurrency: greet finished before add.
         assert completion_order == ["greet", "add"]
+
+    @pytest.mark.parametrize("surface", ["run", "stream"])
+    async def test_max_parallel_tools_reaches_the_dispatch(self, surface: str) -> None:
+        completion_order: list[str] = []
+
+        async def slow_then_fast(name: str | None) -> None:
+            assert name is not None
+            await asyncio.sleep(0.05 if name == "add" else 0.01)
+            completion_order.append(name)
+
+        t0 = (
+            FakeT0([
+                FakeChatResponse(content=[
+                    _tool_call(name="add", raw_name="add", call_id="a"),
+                    _tool_call(name="greet", raw_name="greet", call_id="b"),
+                ]),
+                FakeChatResponse(content=[Text(text="done")]),
+            ])
+            if surface == "run"
+            else FakeT0(responses=[
+                [
+                    chat_chunk([
+                        tool_call_chunk("add", '{"a": 2, "b": 3}', block_id="a"),
+                        tool_call_chunk("greet", "{}", block_id="b"),
+                    ]),
+                    final_chunk(),
+                ],
+                [chat_chunk([text_chunk("done")]), final_chunk()],
+            ])
+        )
+        client = FakeMCPClient(
+            tools=[_mcp_tool("add"), _mcp_tool("greet")],
+            call_results={"add": _make_result(data=1), "greet": _make_result(data="hi")},
+            side_effect=slow_then_fast,
+        )
+        agent = _agent(t0, client, parallel_tools=True, max_parallel_tools=1)
+        if surface == "run":
+            await agent.invoke("do both")
+        else:
+            [ev async for ev in agent.invoke("do both").events()]
+
+        assert completion_order == ["add", "greet"]
 
     async def test_dryrun_forwarded(self) -> None:
         """Mirrors test_dryrun_kwarg_forwards_to_inference."""

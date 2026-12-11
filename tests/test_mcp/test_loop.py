@@ -353,6 +353,29 @@ class TestExecuteToolCallsParallel:
         assert "greet failed" in results[1].result
 
 
+    async def test_max_parallel_bounds_the_calls_in_flight(self) -> None:
+        in_flight = 0
+        peak = 0
+
+        async def track(name: str | None) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.01)
+            in_flight -= 1
+
+        client = FakeMCPClient(call_results={"add": _make_result(data=5)}, side_effect=track)
+        outcomes = await _execute_tool_calls_detailed(
+            cast(Client[Any], client),
+            [_tool_call(call_id=f"c{i}") for i in range(7)],
+            parallel=True,
+            max_parallel=3,
+        )
+
+        assert [o.result.id for o in outcomes] == [f"c{i}" for i in range(7)]
+        assert peak == 3
+
+
 class TestExecuteToolCallsDetailed:
     """The internal executor core carries the structured payload alongside the
     ToolResult — the seam the streaming loop reads for ToolResultEvent."""
