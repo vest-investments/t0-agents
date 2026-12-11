@@ -108,7 +108,8 @@ class AgentConfig:
         tool_timeout: Per-tool-call timeout in seconds, or ``None`` to
             disable the per-call timeout entirely — required when a tool
             can block on human elicitation longer than any fixed budget.
-        parallel_tools: Dispatch tool calls via ``asyncio.gather`` when ``True``.
+        parallel_tools: Dispatch the tool calls of one round concurrently
+            when ``True``.
         max_parallel_tools: Under ``parallel_tools``, the most tool calls of
             one round in flight at once; the rest wait for a slot.  ``None``
             (the default) dispatches the whole round at once.  Bounds the

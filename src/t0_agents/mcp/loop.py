@@ -6,7 +6,7 @@ through the optional ``episode_id`` (which TensorZero uses to group inferences
 in ClickHouse for analytics and feedback).
 
 Both ``execute_tool_calls`` (sequential) and ``execute_tool_calls_parallel``
-(concurrent via ``asyncio.gather``) share the same per-call helper
+(concurrent via an ``asyncio.TaskGroup``) share the same per-call helper
 ``_execute_single_tool_call``, so the error contract — null arguments,
 ``ToolError``, ``McpError`` (including timeouts), and any other
 ``Exception`` — is identical across the two execution strategies.
@@ -285,8 +285,13 @@ async def _execute_tool_calls_detailed(
     Shared core behind the public ``execute_tool_calls`` /
     ``execute_tool_calls_parallel`` (which project to ``.result``) and the
     streaming loop (which also reads ``.structured``). ``parallel`` dispatches
-    via ``asyncio.gather`` for I/O-bound tools, with at most ``max_parallel``
-    calls in flight when it is set; non-``ToolCall`` blocks are skipped.
+    concurrently for I/O-bound tools, with at most ``max_parallel`` calls in
+    flight when it is set; non-``ToolCall`` blocks are skipped.
+
+    A call that raises past the per-call error contract (a
+    :class:`~t0_agents.core.exceptions.T0AgentsFatalError`, such as a
+    guardrail's hard block) cancels the round's other calls and propagates
+    as itself, not wrapped in an ``ExceptionGroup``.
     """
     tool_calls = [b for b in content_blocks if isinstance(b, ToolCall)]
     if not tool_calls:
@@ -304,7 +309,12 @@ async def _execute_tool_calls_detailed(
                     tool_provider, tc, timeout, progress_callback
                 )
 
-        return await asyncio.gather(*[dispatch(tc) for tc in tool_calls])
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(dispatch(tc)) for tc in tool_calls]
+        except ExceptionGroup as failed:
+            raise failed.exceptions[0] from None
+        return [task.result() for task in tasks]
     return [
         await _execute_single_tool_call(tool_provider, tc, timeout, progress_callback)
         for tc in tool_calls
@@ -342,12 +352,11 @@ async def execute_tool_calls_parallel(
     *,
     progress_callback: ProgressCallback | None = None,
 ) -> list[ToolResult]:
-    """Execute ``ToolCall`` blocks concurrently via ``asyncio.gather``.
+    """Execute ``ToolCall`` blocks concurrently.
 
     Useful when an inference response contains multiple ``ToolCall`` blocks and
     the underlying tools are I/O-bound. The returned list preserves the input
-    order of the ``ToolCall`` blocks (``asyncio.gather`` returns results in the
-    order of its arguments, regardless of completion order).
+    order of the ``ToolCall`` blocks, regardless of completion order.
     ``progress_callback`` notifications from concurrent tools interleave; the
     block id tags each one.
     """
@@ -427,7 +436,7 @@ async def run_agent(
             allows, which is what elicitation-capable tools need while a
             human deliberates. Note: FastMCP's docs flag that timeout only
             applies to foreground execution.
-        parallel_tools: If ``True``, dispatch tool calls via ``asyncio.gather``
+        parallel_tools: If ``True``, dispatch tool calls concurrently
             (``execute_tool_calls_parallel``); otherwise sequential.
         max_parallel_tools: Under ``parallel_tools``, the most tool calls
             of one round in flight at once; the rest wait for a slot.

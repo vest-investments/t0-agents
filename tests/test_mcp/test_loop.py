@@ -26,7 +26,7 @@ from mcp.types import ContentBlock, ErrorData, TextContent
 from mcp.types import Tool as MCPTool
 from tensorzero import AsyncTensorZeroGateway, Text, Thought, ToolCall
 
-from t0_agents.core.exceptions import MaxTurnsExceededError
+from t0_agents.core.exceptions import GuardrailBlockedError, MaxTurnsExceededError
 from t0_agents.core.middleware.builtins import (
     _CumulativeUsage,
     _UsageRollupToolProvider,
@@ -374,6 +374,38 @@ class TestExecuteToolCallsParallel:
 
         assert [o.result.id for o in outcomes] == [f"c{i}" for i in range(7)]
         assert peak == 3
+
+
+    async def test_a_fatal_call_cancels_its_siblings(self) -> None:
+        cancelled: list[str] = []
+
+        async def add_blocks(name: str | None) -> None:
+            if name != "add":
+                return
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.append("add")
+                raise
+
+        client = FakeMCPClient(
+            call_results={
+                "add": _make_result(data=5),
+                "greet": GuardrailBlockedError("blocked"),
+            },
+            side_effect=add_blocks,
+        )
+        with pytest.raises(GuardrailBlockedError, match="blocked"):
+            await _execute_tool_calls_detailed(
+                cast(Client[Any], client),
+                [
+                    _tool_call(name="add", raw_name="add", call_id="c1"),
+                    _tool_call(name="greet", raw_name="greet", call_id="c2"),
+                ],
+                parallel=True,
+            )
+
+        assert cancelled == ["add"]
 
 
 class TestExecuteToolCallsDetailed:
