@@ -194,6 +194,13 @@ def is_recoverable(err: TensorZeroError) -> bool:
     return any(p.search(err.text) for p in RECOVERABLE_INFERENCE_PATTERNS)
 
 
+CORRECTIVE_RETRY_PREFIX: Final[str] = (
+    "The previous response contained an invalid tool call that was rejected: "
+)
+"""Opening of the user message :func:`corrective_retry` builds — how a stored
+episode tells that synthetic message from one the user typed."""
+
+
 def corrective_retry(
     err_text: str | None, t0_tools: list[dict[str, Any]], turn: int
 ) -> tuple[Message, Message, str]:
@@ -210,8 +217,7 @@ def corrective_retry(
     )
     tool_names_available = [t["name"] for t in t0_tools]
     correction = (
-        f"The previous response contained an invalid tool call "
-        f"that was rejected: {err_text}\n"
+        f"{CORRECTIVE_RETRY_PREFIX}{err_text}\n"
         f"Available tools: {tool_names_available}. "
         f"Please retry with a valid tool name, stripping any "
         f"special tokens."

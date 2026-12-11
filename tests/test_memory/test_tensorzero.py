@@ -41,6 +41,7 @@ from tensorzero.generated_types import (
     StoredInputMessageContentToolResult,
 )
 
+from t0_agents.core.turn_engine import corrective_retry
 from t0_agents.core.types import MemoryProvider
 from t0_agents.mcp.loop import run_agent
 from t0_agents.memory import TensorZeroMemory
@@ -983,7 +984,33 @@ def _weather_episode(ep: str) -> tuple[StoredInferenceChat, ...]:
     return planning, answer, thanks
 
 
+def _corrective_msg() -> StoredInputMessage:
+    _, correction, _ = corrective_retry("invalid tool name", [{"name": "lookup"}], 0)
+    return _user_text_msg(str(correction["content"]))
+
+
 class TestLoadTranscript:
+    async def test_a_retried_round_shows_the_users_text_not_the_correction(self) -> None:
+        ep = str(uuid4())
+        inf = _round(
+            ep,
+            1,
+            input_messages=[
+                _user_text_msg("what's the weather?"),
+                _assistant_msg(),
+                _corrective_msg(),
+                _assistant_msg(),
+                _corrective_msg(),
+            ],
+            output=[ContentBlockChatOutputText(text="Sunny.")],
+        )
+
+        transcript = await _make_memory(_t0_with([inf])).load_transcript(ep)
+
+        assert transcript is not None
+        assert [m["role"] for m in transcript] == ["user", "assistant"]
+        assert _texts(transcript) == ["what's the weather?", "Sunny."]
+
     async def test_a_terminal_ended_episode_keeps_its_render_call_for_a_reader(
         self,
     ) -> None:
@@ -1885,6 +1912,26 @@ class TestHelperBranches:
 
 
 class TestListConversations:
+    async def test_a_corrective_retry_is_neither_title_preview_nor_turn(self) -> None:
+        chats = [
+            _stored_chat(
+                episode_id="ep",
+                user_messages=[
+                    _user_text_msg("q1"),
+                    _assistant_text_msg("a1"),
+                    _user_text_msg("q2"),
+                    StoredInputMessage(role="assistant", content=[]),
+                    _corrective_msg(),
+                ],
+            ),
+        ]
+        t0 = FakeT0(
+            [], list_inferences_responses=[FakeListInferencesResponse(inferences=chats)]
+        )
+        [summary] = await _make_memory(t0).list_conversations()
+
+        assert (summary.title, summary.preview, summary.turn_count) == ("q1", "q2", 2)
+
     async def test_groups_by_episode_newest_first(self) -> None:
         chats = [
             _stored_chat(
