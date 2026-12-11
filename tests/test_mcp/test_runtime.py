@@ -1774,6 +1774,38 @@ class TestIdentityPool:
             runtime._release_entry(held)
             await runtime.aclose()
 
+    async def test_identity_cap_holds_while_another_identity_acquires(
+        self,
+    ) -> None:
+        """The cap counts one identity's calls across all its entries — one
+        conversation each, the shape that would otherwise fill the pool
+        with entries no eviction may touch."""
+        spec = MCPServer(url="https://example.com/mcp", namespace="svc")._to_spec()
+        runtime = MCPRuntime([spec], pool_max_per_identity=2)
+        base = runtime._handles[0]
+        cred_a = ServerCredentials(headers={"X-User": "a"})
+        cred_b = ServerCredentials(headers={"X-User": "b"})
+
+        async def lease(conversation: str, cred: ServerCredentials) -> Any:
+            return await runtime._acquire_entry(
+                base,
+                f"conv:{conversation}#{cred.identity_key()}",
+                overlay=cred,
+                elicitation_handler=None,
+                conversation_scoped=True,
+            )
+
+        first = await lease("c-1", cred_a)
+        second = await lease("c-2", cred_a)
+        with pytest.raises(ConfigurationError, match="pool_max_per_identity"):
+            await lease("c-3", cred_a)
+        other = await lease("c-1", cred_b)
+        runtime._release_entry(second)
+        readmitted = await lease("c-3", cred_a)
+        for entry in (first, other, readmitted):
+            runtime._release_entry(entry)
+        await runtime.aclose()
+
     async def test_discard_entry_only_removes_same_object(self) -> None:
         runtime = MCPRuntime([_spec(_named_server("svc", "ping"), namespace="svc")])
         base = runtime._handles[0]
@@ -1829,6 +1861,8 @@ class TestIdentityPool:
             MCPRuntime([], pool_idle_ttl=0.0)
         with pytest.raises(ConfigurationError, match="pool_max_size"):
             MCPRuntime([], pool_max_size=0)
+        with pytest.raises(ConfigurationError, match="pool_max_per_identity"):
+            MCPRuntime([], pool_max_per_identity=0)
         with pytest.raises(ConfigurationError, match="tool_list_timeout"):
             MCPRuntime([], tool_list_timeout=0.0)
 

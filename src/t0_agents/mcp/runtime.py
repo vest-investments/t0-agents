@@ -635,7 +635,9 @@ class _PoolEntry:
     :meth:`MCPRuntime.client_counts`; ``handler_dispatch`` is the
     rebindable elicitation slot of a conversation-scoped entry (``None``
     on identity entries, which stay handler-less so a surprise elicit
-    fails loud instead of misrouting).
+    fails loud instead of misrouting); ``identity`` is the overlay's
+    :meth:`ServerCredentials.identity_key`, the key the per-identity
+    lease cap counts on (``None`` without an overlay).
     """
 
     handle: _ServerHandle
@@ -643,6 +645,7 @@ class _PoolEntry:
     active: int = 0
     conversation_scoped: bool = False
     handler_dispatch: _HandlerDispatch | None = None
+    identity: str | None = None
 
 
 class MCPRuntime:
@@ -661,7 +664,10 @@ class MCPRuntime:
     (async-closed off the lock), and at the size cap the oldest idle
     entry is evicted to make room — if every entry has a call in
     flight, acquisition fails loud rather than tearing a live client
-    down.
+    down.  ``pool_max_per_identity`` bounds the calls one credential
+    overlay can have in flight across every pooled entry, so a single
+    identity cannot hold the whole pool; at the cap only that identity's
+    acquisitions fail.  ``None`` (the default) leaves identities unbounded.
 
     ``tool_list_timeout`` bounds each handle's share of the
     :meth:`list_tools` fan-out; see that method for the degradation
@@ -676,6 +682,7 @@ class MCPRuntime:
         elicitation_handler: ElicitationHandler | None = None,
         pool_idle_ttl: float = _POOL_IDLE_TTL_SECONDS,
         pool_max_size: int = _POOL_MAX_SIZE,
+        pool_max_per_identity: int | None = None,
         tool_list_timeout: float = _TOOL_LIST_TIMEOUT_SECONDS,
     ) -> None:
         if pool_idle_ttl <= 0:
@@ -688,6 +695,11 @@ class MCPRuntime:
                 f"MCPRuntime(pool_max_size=...) must be >= 1, "
                 f"got {pool_max_size}."
             )
+        if pool_max_per_identity is not None and pool_max_per_identity < 1:
+            raise ConfigurationError(
+                f"MCPRuntime(pool_max_per_identity=...) must be >= 1 or "
+                f"None, got {pool_max_per_identity}."
+            )
         if tool_list_timeout <= 0:
             raise ConfigurationError(
                 f"MCPRuntime(tool_list_timeout=...) must be positive, "
@@ -697,6 +709,7 @@ class MCPRuntime:
         self._elicitation_handler = elicitation_handler
         self._pool_idle_ttl = pool_idle_ttl
         self._pool_max_size = pool_max_size
+        self._pool_max_per_identity = pool_max_per_identity
         self._pool: dict[tuple[str, str], _PoolEntry] = {}
         self._pool_lock = asyncio.Lock()
         # Evicted handles close in short-lived tracked tasks so a pool
@@ -1057,8 +1070,11 @@ class MCPRuntime:
         """
         now = time.monotonic()
         key = (base.key, identity_key)
+        identity = overlay.identity_key() if overlay is not None else None
         async with self._pool_lock:
             self._sweep_locked(now)
+            if identity is not None:
+                self._enforce_identity_cap_locked(identity)
             entry = self._pool.get(key)
             if entry is None:
                 if len(self._pool) >= self._pool_max_size:
@@ -1080,6 +1096,7 @@ class MCPRuntime:
                     handle=handle,
                     conversation_scoped=conversation_scoped,
                     handler_dispatch=dispatch,
+                    identity=identity,
                 )
                 self._pool[key] = entry
             elif (
@@ -1146,6 +1163,22 @@ class MCPRuntime:
             )
         _, oldest = min(idle)
         self._schedule_close(self._pool.pop(oldest).handle)
+
+    def _enforce_identity_cap_locked(self, identity: str) -> None:
+        cap = self._pool_max_per_identity
+        if cap is None:
+            return
+        held = sum(
+            entry.active
+            for entry in self._pool.values()
+            if entry.identity == identity
+        )
+        if held >= cap:
+            raise ConfigurationError(
+                f"MCP identity pool: one identity already has {cap} calls "
+                f"in flight.  Raise MCPRuntime(pool_max_per_identity=...) "
+                f"or let its calls settle."
+            )
 
     def _schedule_close(self, handle: _ServerHandle) -> None:
         """Close an evicted handle in a tracked short-lived task."""
