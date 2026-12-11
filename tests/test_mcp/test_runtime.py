@@ -560,10 +560,11 @@ class _SessionRejector:
     """ASGI wrapper that answers the next N POSTs with a bare HTTP error.
 
     At the default 400 this is the shape some servers return for an
-    unknown session id — its SDK predates the spec's 404 mapping, so the
+    unknown session id — their SDK predates the spec's 404 mapping, so the
     rejection never reaches the JSON-RPC layer and arrives as an
-    ``httpx.HTTPStatusError`` instead.  (The 404 sibling, which the SDK
-    *does* map to code 32600, is :class:`_SessionKiller`.)
+    ``httpx.HTTPStatusError`` whose body was never read.  (The 404
+    sibling, which the SDK *does* map to code 32600, is
+    :class:`_SessionKiller`.)
     """
 
     def __init__(self, status: int = 400) -> None:
@@ -714,8 +715,7 @@ async def test_session_rejection_never_reaches_the_json_rpc_layer() -> None:
     Some servers reject an unknown session id this way.  The
     transport calls ``raise_for_status`` before anything is decoded as
     JSON-RPC, so the caller gets an ``httpx.HTTPStatusError`` and never an
-    ``McpError`` — which is why the recovery keys on the status rather
-    than on a widened :func:`_is_session_terminated`.
+    ``McpError``.
     """
     executions: list[str] = []
     rejector = _SessionRejector()
@@ -738,16 +738,15 @@ async def test_session_rejection_never_reaches_the_json_rpc_layer() -> None:
     assert executions == ["work"]
 
 
-async def test_session_rejection_rebuilds_the_handle_and_unpoisons_it() -> None:
-    """The production symptom, in one test.
-
-    Without the rebuild the torn-down client is reused, so every later
-    call on this handle fails too — the pool entry heals only on its idle
-    TTL or a process restart.  The rejected call itself still raises: it
-    is not resent.
-    """
+@pytest.mark.parametrize("status", [400, 503])
+async def test_an_http_error_leaves_the_client_to_the_next_call(status: int) -> None:
+    """A non-2xx answer kills the transport, so every call in flight on the
+    handle raises it, and its body is never read, so it cannot say whether
+    the session was lost.  The handle is left as it is; the next call
+    finds the session gone, rebuilds and resends a request that never left
+    the process.  The rejected call itself is not resent."""
     executions: list[str] = []
-    rejector = _SessionRejector()
+    rejector = _SessionRejector(status=status)
     async with _ephemeral_http_server(
         _counting_server(executions), wrap_asgi=rejector.wrap
     ) as url:
@@ -755,16 +754,18 @@ async def test_session_rejection_rebuilds_the_handle_and_unpoisons_it() -> None:
         async with MCPRuntime([spec]) as runtime:
             await runtime.call_tool("svc_work", {})
             (handle,) = runtime._handles
-            original_client = handle.client
+            client_before = handle.client
 
             rejector.reject_next_posts = 1
-            with pytest.raises(httpx.HTTPStatusError):
+            with pytest.raises(httpx.HTTPStatusError) as excinfo:
                 await runtime.call_tool("svc_work", {})
+            assert handle.client is client_before
 
-            assert handle.client is not original_client
             recovered = await runtime.call_tool("svc_work", {})
 
+    assert excinfo.value.response.status_code == status
     assert recovered.data == "done"
+    assert handle.client is not client_before
     assert executions == ["work", "work"]
 
 
@@ -782,7 +783,8 @@ async def test_a_dispatched_call_is_never_resent_on_rejection() -> None:
         _counting_server(executions), wrap_asgi=rejector.wrap
     ) as url:
         spec = MCPServer(url=url, namespace="svc")._to_spec()
-        async with MCPRuntime([spec]) as runtime:
+        runtime = MCPRuntime([spec])
+        try:
             await runtime.call_tool("svc_work", {})
 
             dispatched = asyncio.create_task(runtime.call_tool("svc_slow", {}))
@@ -795,34 +797,11 @@ async def test_a_dispatched_call_is_never_resent_on_rejection() -> None:
             with pytest.raises(httpx.HTTPStatusError):
                 await dispatched
             await asyncio.sleep(1.5)
-
-    assert executions == ["work", "slow"]
-
-
-async def test_non_400_http_errors_leave_the_handle_alone() -> None:
-    """Only the session-rejection status rebuilds.  A 503 in front of the
-    server is not a lost session: it propagates, handle untouched."""
-    executions: list[str] = []
-    rejector = _SessionRejector(status=503)
-    async with _ephemeral_http_server(
-        _counting_server(executions), wrap_asgi=rejector.wrap
-    ) as url:
-        spec = MCPServer(url=url, namespace="svc")._to_spec()
-        runtime = MCPRuntime([spec])
-        try:
-            await runtime.call_tool("svc_work", {})
-            (handle,) = runtime._handles
-            client_before = handle.client
-
-            rejector.reject_next_posts = 1
-            with pytest.raises(httpx.HTTPStatusError) as excinfo:
-                await runtime.call_tool("svc_work", {})
         finally:
             with suppress(Exception):
                 await runtime.aclose()
 
-    assert excinfo.value.response.status_code == 503
-    assert handle.client is client_before
+    assert executions == ["work", "slow"]
 
 
 async def test_refresh_surfaces_server_side_tool_additions() -> None:
@@ -1274,39 +1253,6 @@ async def test_list_tools_recovers_a_terminated_session(
     assert handle.client is not original_client
 
 
-async def test_list_tools_recovers_a_rejected_session(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Same recovery on the bare-400 shape.  ``call()`` never resends on
-    this shape (indistinguishable from a dispatched call's failure);
-    listing is read-only, so the inventory path retries on both."""
-    clock = _Clock()
-    monkeypatch.setattr("t0_agents.mcp.runtime.time", clock)
-    rejector = _SessionRejector()
-    server = _named_server("rsrv", "hello")
-
-    async with asyncio.timeout(30):
-        async with _ephemeral_http_server(server, wrap_asgi=rejector.wrap) as url:
-            spec = MCPServer(url=url, namespace="svc")._to_spec()
-            async with MCPRuntime([spec], tool_list_timeout=5.0) as runtime:
-                (handle,) = runtime._handles
-                primed = {tool.name for tool in await runtime.list_tools()}
-                original_client = handle.client
-
-                @server.tool
-                async def second() -> str:
-                    """Late registration, visible only to a live fetch."""
-                    return "second"
-
-                clock.value += 61.0
-                rejector.reject_next_posts = 1
-                recovered = {tool.name for tool in await runtime.list_tools()}
-
-    assert primed == {"svc_hello"}
-    assert recovered == {"svc_hello", "svc_second"}
-    assert handle.client is not original_client
-
-
 async def test_list_tools_recovers_a_vanished_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1389,23 +1335,24 @@ async def test_failed_inventory_recovery_falls_back_to_last_known(
     assert relist < fallback
 
 
-async def test_non_session_inventory_errors_are_not_retried(
+@pytest.mark.parametrize("status", [400, 503])
+async def test_http_inventory_errors_are_not_retried(
+    status: int,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Only the two session-loss shapes rebuild.  A 503 in front of the
-    server is not a lost session: no re-mint, no re-list — straight to
-    the last-known fallback."""
+    """An HTTP error is not a session-loss shape: no re-mint, no re-list —
+    straight to the last-known fallback.  The next fetch finds the
+    session gone with the transport and heals there."""
     clock = _Clock()
     monkeypatch.setattr("t0_agents.mcp.runtime.time", clock)
-    rejector = _SessionRejector(status=503)
+    rejector = _SessionRejector(status=status)
     server = _named_server("rsrv", "hello")
 
     async with asyncio.timeout(30):
         async with _ephemeral_http_server(server, wrap_asgi=rejector.wrap) as url:
             spec = MCPServer(url=url, namespace="svc")._to_spec()
-            runtime = MCPRuntime([spec], tool_list_timeout=5.0)
-            try:
+            async with MCPRuntime([spec], tool_list_timeout=5.0) as runtime:
                 primed = {tool.name for tool in await runtime.list_tools()}
                 (handle,) = runtime._handles
                 client_before = handle.client
@@ -1417,17 +1364,24 @@ async def test_non_session_inventory_errors_are_not_retried(
                     logging.WARNING, logger="t0_agents.mcp.runtime"
                 ):
                     degraded = {tool.name for tool in await runtime.list_tools()}
-            finally:
-                with suppress(Exception):
-                    await runtime.aclose()
+                retried = any(
+                    "re-listing once" in record.message for record in caplog.records
+                )
+                generation_after_error = handle._generation
+
+                @server.tool
+                async def second() -> str:
+                    """Late registration, visible only to a live fetch."""
+                    return "second"
+
+                healed = {tool.name for tool in await runtime.list_tools()}
 
     assert primed == {"svc_hello"}
     assert degraded == {"svc_hello"}
-    assert handle.client is client_before
-    assert handle._generation == generation_before
-    assert not any(
-        "re-listing once" in record.message for record in caplog.records
-    )
+    assert generation_after_error == generation_before
+    assert not retried
+    assert healed == {"svc_hello", "svc_second"}
+    assert handle.client is not client_before
 
 
 async def test_non_terminated_mcp_errors_are_not_retried() -> None:

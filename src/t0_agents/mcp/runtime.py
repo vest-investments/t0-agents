@@ -78,31 +78,17 @@ _POOL_MAX_SIZE = 1024
 # streamable_http.py `_send_session_terminated_error`.
 _SESSION_TERMINATED_CODE = 32600
 
-# A server whose SDK predates that mapping rejects an unknown session id
-# with a bare 400 instead.  Not an SDK contract but an observed server
-# behaviour seen in production, and it never reaches the
-# JSON-RPC layer — the transport raises for status first, so this shape
-# arrives as `httpx.HTTPStatusError`.
-_SESSION_REJECTED_STATUS = 400
-
-
-# The two shapes above are a server REJECTING a session it does not
-# recognise, which is what a redeploy produces.  A server that is simply
-# ABSENT for a while — scaled to zero, evicted, crash-looping past the
-# connection's patience — produces a third shape: the transport dies, so
-# fastmcp drops its session while this handle still believes it is
-# connected, and the next use raises from the `Client.session` property.
-# Matched on the message because fastmcp raises a bare `RuntimeError`;
-# the type alone would swallow unrelated bugs.
+# A transport that dies — the server absent for a while, or any non-2xx
+# answer to a POST, which the SDK raises inside the transport's task
+# group — makes fastmcp drop its session while this handle still believes
+# it is connected, and the next use raises from the `Client.session`
+# property.  Matched on the message because fastmcp raises a bare
+# `RuntimeError`; the type alone would swallow unrelated bugs.
 _CLIENT_DISCONNECTED_MESSAGE = "Client is not connected"
 
 
 def _is_session_terminated(error: McpError) -> bool:
     return error.error.code == _SESSION_TERMINATED_CODE
-
-
-def _is_session_rejected(error: httpx.HTTPStatusError) -> bool:
-    return error.response.status_code == _SESSION_REJECTED_STATUS
 
 
 def _is_client_disconnected(error: RuntimeError) -> bool:
@@ -447,9 +433,9 @@ class _ServerHandle:
         TTL-exempt fallback :meth:`MCPRuntime.list_tools` serves when
         this handle cannot answer within its deadline.
 
-        A dead session heals here: on any of the three session-loss
-        shapes (see :meth:`call`) the client is rebuilt and the list
-        re-fetched, exactly once.  Listing is read-only, so unlike
+        A dead session heals here: on either session-loss shape (see
+        :meth:`call`) the client is rebuilt and the list re-fetched,
+        exactly once.  Listing is read-only, so unlike
         :meth:`call` the retry is safe on *every* shape — none of the
         "the call MAY have executed" caution applies here.  Recovery runs
         *before* :meth:`MCPRuntime.list_tools` degrades to the
@@ -467,15 +453,6 @@ class _ServerHandle:
                 "MCP session for %r terminated during tools/list; "
                 "rebuilding client and re-listing once",
                 self.key,
-            )
-        except httpx.HTTPStatusError as error:
-            if not _is_session_rejected(error):
-                raise
-            logger.warning(
-                "MCP session for %r rejected with HTTP %d during "
-                "tools/list; rebuilding client and re-listing once",
-                self.key,
-                error.response.status_code,
             )
         except RuntimeError as error:
             if not _is_client_disconnected(error):
@@ -525,21 +502,20 @@ class _ServerHandle:
         dispatched and one re-send on a rebuilt client is safe even for
         non-idempotent (order-write) tools.
 
-        A session-*rejection* carries no such attribution: the bare 400
-        tears the whole transport down, so every call in flight on this
-        handle raises it — including one the server already dispatched
-        and ran.  The two are indistinguishable from here, so the handle
-        is rebuilt (without it the dead client is reused and every later
-        call fails too) but the call is never resent.
+        A *disconnected client* — the transport died — is the safest
+        shape: fastmcp raises from the ``Client.session`` property on
+        attribute access, before any network I/O, so the request provably
+        never left the process.  One re-send on a rebuilt client is safe,
+        order writes included.
 
-        A *disconnected client* — the server was absent long enough to
-        drop the transport — is the safest of the three: fastmcp raises
-        from the ``Client.session`` property on attribute access, before
-        any network I/O, so the request provably never left the process.
-        One re-send on a rebuilt client is safe, order writes included.
-
-        Any other failure, including timeouts and mid-call stream deaths,
-        propagates: the call MAY have executed.
+        Any other failure propagates untouched: the call MAY have
+        executed.  That includes timeouts, mid-call stream deaths and an
+        ``httpx.HTTPStatusError``.  A non-2xx answer to any POST tears the
+        whole transport down, so every call in flight on this handle
+        raises it, one the server already ran included.  Its body is
+        never read, so nothing says whether the session was lost; the
+        dead client is rebuilt by the next call, through the
+        disconnected-client arm.
         """
         await self.connect()
         generation = self._generation
@@ -561,18 +537,6 @@ class _ServerHandle:
             return await self.client.call_tool(
                 name, arguments, timeout=timeout, progress_handler=progress_handler
             )
-        except httpx.HTTPStatusError as error:
-            if not _is_session_rejected(error):
-                raise
-            logger.warning(
-                "MCP session for %r rejected with HTTP %d; rebuilding "
-                "client without resending %r",
-                self.key,
-                error.response.status_code,
-                name,
-            )
-            await self.rebuild_if(generation)
-            raise
         except RuntimeError as error:
             if not _is_client_disconnected(error):
                 raise
