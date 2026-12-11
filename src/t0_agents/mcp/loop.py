@@ -18,6 +18,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -307,14 +308,12 @@ async def _execute_tool_calls_detailed(
     if not tool_calls:
         return []
     if parallel:
-        slots = asyncio.Semaphore(max_parallel) if max_parallel is not None else None
+        slot: AbstractAsyncContextManager[Any] = (
+            asyncio.Semaphore(max_parallel) if max_parallel is not None else nullcontext()
+        )
 
         async def dispatch(tc: ToolCall) -> _ToolOutcome:
-            if slots is None:
-                return await _execute_single_tool_call(
-                    tool_provider, tc, timeout, progress_callback
-                )
-            async with slots:
+            async with slot:
                 return await _execute_single_tool_call(
                     tool_provider, tc, timeout, progress_callback
                 )
