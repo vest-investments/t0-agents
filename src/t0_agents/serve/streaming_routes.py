@@ -216,6 +216,8 @@ def _parse_tags_query(raw: str | None) -> dict[str, str] | None:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise ValueError(f"tags query param is not valid JSON: {exc.msg}") from exc
+    except RecursionError as exc:
+        raise ValueError("tags query param is nested too deeply") from exc
     if not isinstance(parsed, dict):
         raise ValueError(
             f"tags query param must decode to a JSON object, "

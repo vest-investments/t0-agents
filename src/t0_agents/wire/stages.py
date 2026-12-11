@@ -508,7 +508,7 @@ async def public_allowlist(
                 # mid-conversation.
                 try:
                     schema: Any = json.loads(schema_json) if schema_json else {}
-                except (json.JSONDecodeError, TypeError):
+                except (json.JSONDecodeError, TypeError, RecursionError):
                     schema = {}
                 yield PublicEvent(
                     "elicitation_request",

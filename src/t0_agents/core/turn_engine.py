@@ -437,7 +437,7 @@ def salvage_tool_arguments(raw: str) -> SalvagedArguments | None:
     stripped = raw.lstrip(_JSON_WHITESPACE)
     try:
         value, end = _DECODER.raw_decode(stripped)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return None
     if not isinstance(value, dict):
         return None

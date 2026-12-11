@@ -1273,3 +1273,37 @@ async def test_streaming_loop_reports_each_round_under_its_inference() -> None:
         ("b", "social", False),
     ]
     assert all(c.duration_ms is not None for r in rounds for c in r)
+
+
+async def test_a_deeply_nested_tool_argument_does_not_crash_the_turn() -> None:
+    deep = "[" * 100_000 + "]" * 100_000
+    fake_t0 = FakeT0(
+        responses=[
+            [
+                chat_chunk([tool_call_chunk(raw_name="add", raw_arguments=deep, block_id="c1")]),
+                final_chunk(),
+            ],
+            [chat_chunk([text_chunk("sorry", block_id="t1")]), final_chunk()],
+        ],
+    )
+    fake_client = FakeMCPClient(
+        tools=[
+            MCPTool(
+                name="add",
+                description="add two numbers",
+                inputSchema={"type": "object", "properties": {}},
+            )
+        ],
+        call_results={"add": _tool_result("3")},
+    )
+
+    events = [
+        event
+        async for event in StreamingAgentLoop().stream(
+            cast(AsyncTensorZeroGateway, fake_t0), cast(Any, fake_client), "q", "agent"
+        )
+    ]
+
+    assert isinstance(events[-1], DoneEvent)
+    assert events[-1].result.response == "sorry"
+    assert fake_client.call_tool_invocations == []

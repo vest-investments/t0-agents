@@ -858,11 +858,20 @@ class TestPublicAllowlist:
             },
         )
 
-    async def test_a_malformed_schema_degrades_to_an_empty_object(self) -> None:
+    @pytest.mark.parametrize(
+        "schema_json",
+        [
+            pytest.param("{not json", id="malformed"),
+            pytest.param('{"a":' * 100_000 + "1" + "}" * 100_000, id="too-deep"),
+        ],
+    )
+    async def test_a_malformed_schema_degrades_to_an_empty_object(
+        self, schema_json: str
+    ) -> None:
         [event] = await _public(
             [
                 ElicitationRequestFrame(
-                    id="e1", message="?", response_type=None, schema_json="{not json"
+                    id="e1", message="?", response_type=None, schema_json=schema_json
                 )
             ]
         )

@@ -792,7 +792,7 @@ def _stored_tool_call_to_runtime(
     parsed: dict[str, Any] | None
     try:
         decoded = json.loads(raw_args) if raw_args else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         parsed = None
     else:
         parsed = decoded if isinstance(decoded, dict) else None
@@ -851,7 +851,7 @@ def _output_to_content_blocks(output: Any) -> list[Any]:
             else:
                 try:
                     decoded = json.loads(raw_args) if raw_args else None
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, RecursionError):
                     parsed = None
                 else:
                     parsed = decoded if isinstance(decoded, dict) else None

@@ -276,7 +276,7 @@ class TurnStreamAssembler:
             return
         try:
             parsed = json.loads(raw_args)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, RecursionError) as exc:
             salvaged = salvage_tool_arguments(raw_args)
             if salvaged is not None:
                 logger.warning(
@@ -321,5 +321,5 @@ class TurnStreamAssembler:
 def _is_json_object(raw: str) -> bool:
     try:
         return isinstance(json.loads(raw), dict)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return False

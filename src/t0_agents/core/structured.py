@@ -238,33 +238,34 @@ def permissive_parse(raw: str) -> tuple[Any | None, PermissiveStrategy]:
        — recovers Markdown-wrapped JSON even when an earlier reasoning
        fence does not parse.  Returns ``(value, "permissive")``.
 
-    No exceptions escape: every ``json.JSONDecodeError`` along the way is
+    No exceptions escape: every ``json.JSONDecodeError`` along the way —
+    and the ``RecursionError`` a too-deeply nested value raises — is
     silently swallowed and the next strategy is attempted.  When all
     strategies fail, returns ``(None, "none")``.
     """
     if raw:
         try:
             return json.loads(raw), "strict"
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             pass
 
     for opener, closer in _ordered_pairs_for(raw):
         for span in _iter_balanced_spans(raw, opener, closer):
             try:
                 return json.loads(span), "permissive"
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
                 pass
 
     for fenced in _iter_fenced_code(raw):
         try:
             return json.loads(fenced), "permissive"
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             pass
         for opener, closer in _ordered_pairs_for(fenced):
             for span in _iter_balanced_spans(fenced, opener, closer):
                 try:
                     return json.loads(span), "permissive"
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, RecursionError):
                     pass
 
     return None, "none"

@@ -990,6 +990,35 @@ def _corrective_msg() -> StoredInputMessage:
 
 
 class TestLoadTranscript:
+    async def test_a_deeply_nested_stored_argument_still_reloads(self) -> None:
+        deep = "[" * 100_000 + "]" * 100_000
+        ep = str(uuid4())
+        inf = _round(
+            ep,
+            1,
+            input_messages=[
+                _user_text_msg("q"),
+                _assistant_msg(
+                    StoredInputMessageContentToolCall(id="c1", name="lookup", arguments=deep)
+                ),
+                _tool_result_msg("c1", "lookup", "ERROR: invalid JSON arguments"),
+            ],
+            output=[
+                ContentBlockChatOutputText(text="Retrying."),
+                ContentBlockChatOutputToolCall(
+                    id="c2", raw_arguments=deep, raw_name="lookup", arguments=None, name="lookup"
+                ),
+            ],
+        )
+
+        history = await _make_memory(_t0_with([inf])).load_history(ep)
+        transcript = await _make_memory(_t0_with([inf])).load_transcript(ep)
+
+        assert history is not None and transcript is not None
+        (replayed,) = [b for b in history[1]["content"] if isinstance(b, ToolCall)]
+        (shown,) = [b for b in transcript[-1]["content"] if isinstance(b, ToolCall)]
+        assert (replayed.arguments, shown.arguments) == (None, None)
+
     async def test_a_retried_round_shows_the_users_text_not_the_correction(self) -> None:
         ep = str(uuid4())
         inf = _round(

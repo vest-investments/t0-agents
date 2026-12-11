@@ -20,6 +20,9 @@ from t0_agents.core.structured import permissive_parse
 
 
 class TestStrictLayer:
+    def test_a_too_deeply_nested_value_is_no_parse(self) -> None:
+        assert permissive_parse("[" * 100_000 + "]" * 100_000) == (None, "none")
+
     def test_strict_pass_object(self) -> None:
         assert permissive_parse('{"a": 1}') == ({"a": 1}, "strict")
 
