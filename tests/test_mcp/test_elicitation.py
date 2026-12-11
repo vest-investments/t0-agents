@@ -12,7 +12,7 @@ import asyncio
 from typing import Any
 
 import pytest
-from fastmcp import Client
+from fastmcp import Client, Context, FastMCP
 from fastmcp.client.elicitation import ElicitResult
 from fastmcp.exceptions import ToolError
 from mcp import McpError
@@ -360,3 +360,48 @@ async def test_pooled_elicit_client_dispatches_through_the_latest_view() -> None
         assert log_1 == ["first"]
         assert log_2 == ["second"]
         assert runtime.client_counts().conversation == 1
+
+
+async def test_a_second_handler_cannot_rebind_a_client_with_a_call_in_flight() -> None:
+    """Two views on one conversation share its elicitation client.  While
+    the first view's call has not elicited yet, a lease from another view
+    must be refused: rebinding there would send the first call's
+    confirmation to the newcomer.  More calls from the same view are
+    still admitted, and the in-flight call keeps its own handler."""
+    from t0_agents.core.exceptions import T0AgentsError
+    from t0_agents.mcp.runtime import MCPRuntime
+    from tests.test_mcp.test_runtime import _approve_handler, _spec
+
+    gate = asyncio.Event()
+    server: FastMCP[Any] = FastMCP("gated-elicit")
+
+    @server.tool
+    async def order(ctx: Context) -> str:
+        """Wait for the gate, then ask for approval."""
+        await gate.wait()
+        result = await ctx.elicit("Place the order?", response_type=None)
+        return "placed" if result.action == "accept" else "declined"
+
+    spec = _spec(server, namespace="svc", elicits=True)
+    async with MCPRuntime([spec]) as runtime:
+        log_1: list[str] = []
+        log_2: list[str] = []
+        view_1 = runtime.for_conversation(
+            "conv-a", elicitation_factory=lambda: _approve_handler("first", log_1)
+        )
+        view_2 = runtime.for_conversation(
+            "conv-a", elicitation_factory=lambda: _approve_handler("second", log_2)
+        )
+        first = asyncio.create_task(view_1.call_tool("svc_order", {}))
+        while not runtime._pool:
+            await asyncio.sleep(0)
+        sibling = asyncio.create_task(view_1.call_tool("svc_order", {}))
+        intruder = asyncio.create_task(view_2.call_tool("svc_order", {}))
+        await asyncio.sleep(0.05)
+        gate.set()
+        results = await asyncio.gather(first, sibling, intruder, return_exceptions=True)
+
+    assert [getattr(r, "data", None) for r in results[:2]] == ["placed", "placed"]
+    assert isinstance(results[2], T0AgentsError)
+    assert log_1 == ["first", "first"]
+    assert log_2 == []

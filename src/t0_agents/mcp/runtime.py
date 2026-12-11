@@ -1086,7 +1086,10 @@ class MCPRuntime:
         conversation-scoped entry dispatches elicitation through a
         :class:`_HandlerDispatch` rebound on every lease, so the pooled
         client — which outlives the view that minted it — always reaches
-        the acquiring view's current handler.
+        the acquiring view's current handler.  A lease whose handler
+        differs from the one a call in flight is using raises
+        :class:`T0AgentsError` instead: rebinding then would send that
+        call's pending elicitation to the newcomer.
         """
         now = time.monotonic()
         key = (base.key, identity_key)
@@ -1119,6 +1122,17 @@ class MCPRuntime:
                 entry.handler_dispatch is not None
                 and elicitation_handler is not None
             ):
+                if (
+                    entry.active
+                    and entry.handler_dispatch.handler != elicitation_handler
+                ):
+                    raise T0AgentsError(
+                        f"MCP server {base.key!r}: this conversation's "
+                        f"elicitation client has a call in flight through "
+                        f"another handler.  Concurrent turns on one "
+                        f"conversation cannot share it; retry once the "
+                        f"in-flight turn settles."
+                    )
                 entry.handler_dispatch.handler = elicitation_handler
             entry.active += 1
             entry.last_used = now
