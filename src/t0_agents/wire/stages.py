@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
+import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple, assert_never
 
@@ -83,6 +85,15 @@ EMPTY_TURN_RETRY_TEXT: Final[str] = "I couldn't complete that — please try aga
 """Default belt text :func:`with_text_fallback` synthesises when a run
 produced neither streamed text nor a final response — the wire never
 ends a successful run blank. Part of the frozen public contract."""
+
+PUBLIC_ERROR_MESSAGE: Final[str] = "run_failed"
+"""Public ``error`` message that stands in for the text of a library-built
+terminal failure (one carrying ``detail["exc_class"]``) unless that text is
+already a bare token. Part of the frozen public contract."""
+
+_PUBLIC_TOKEN: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+logger = logging.getLogger(__name__)
 
 FALLBACK_BLOCK_ID: Final[str] = "thought-fallback"
 """Block id for synthesised fallback text (and the public ``done``
@@ -396,6 +407,18 @@ async def with_text_fallback(
                 assert_never(frame)
 
 
+def _public_error_message(message: str, detail: Mapping[str, Any]) -> str:
+    if "exc_class" not in detail or _PUBLIC_TOKEN.fullmatch(message):
+        return message
+    logged, _ = truncate_utf8(message, MAX_RAW_BYTES)
+    logger.warning(
+        "Terminal error text withheld from the public wire (exc_class=%s): %s",
+        detail["exc_class"],
+        logged,
+    )
+    return PUBLIC_ERROR_MESSAGE
+
+
 class PublicEvent(NamedTuple):
     """One public wire event: a frozen ``name`` plus its payload dict.
 
@@ -430,9 +453,19 @@ async def public_allowlist(
     remapped to ``status``: the run already handled the anomaly (the
     model was re-prompted), and surfacing the mechanics would only make
     a client seal a bubble that is still streaming. Every other error
-    frame renders unchanged, including consumer-synthesised ones with
-    an empty ``detail`` — the drop keys on the positive stamp, never on
-    the absence of ``exc_class``.
+    frame renders, including consumer-synthesised ones with an empty
+    ``detail`` — the drop keys on the positive stamp, never on the
+    absence of ``exc_class``.
+
+    A terminal frame the library built from an exception (it carries
+    ``detail["exc_class"]``) has the exception's text as its ``message``,
+    and that text can hold anything an upstream service put in its error.
+    It renders only when it is a bare token (``max_turns_exceeded``, or a
+    token the consumer wrote over it); any other text renders as
+    :data:`PUBLIC_ERROR_MESSAGE` and is logged at WARNING instead.
+    ``detail`` renders unchanged, so ``exc_class`` still names the
+    failure. Frames without ``exc_class`` render their message as the
+    consumer wrote it.
 
     Payload shapes are frozen exactly as production emits them,
     including which payloads carry a ``"type"`` field and which do not.
@@ -453,7 +486,9 @@ async def public_allowlist(
             case ErrorFrame(detail=detail) if detail.get("recoverable"):
                 continue
             case ErrorFrame(message=message, detail=detail):
-                yield PublicEvent("error", {"message": message, "detail": detail})
+                yield PublicEvent(
+                    "error", {"message": _public_error_message(message, detail), "detail": detail}
+                )
             case StatusFrame(text=text, server=server, tool=tool):
                 yield PublicEvent(
                     "status", {"text": text, "server": server, "tool": tool}
@@ -525,6 +560,7 @@ __all__ = [
     "MAX_ARG_BYTES",
     "MAX_RAW_BYTES",
     "MAX_RESULT_BYTES",
+    "PUBLIC_ERROR_MESSAGE",
     "PublicEvent",
     "as_terminal_safe",
     "project",

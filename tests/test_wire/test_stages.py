@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Iterable
 from typing import Literal
 
@@ -58,6 +59,7 @@ from t0_agents.wire import (
 )
 from t0_agents.wire.stages import (
     MAX_ARG_BYTES,
+    PUBLIC_ERROR_MESSAGE,
     as_terminal_safe,
     project,
     public_allowlist,
@@ -771,17 +773,27 @@ class TestPublicAllowlist:
         assert out == []
 
     @pytest.mark.parametrize(
-        "frame",
+        ("frame", "public_message"),
         [
             pytest.param(
                 ErrorFrame(message="TimeoutError", detail={"exc_class": "TimeoutError"}),
+                PUBLIC_ERROR_MESSAGE,
                 id="generic",
+            ),
+            pytest.param(
+                ErrorFrame(
+                    message='Error from provider: 400 {"key": "sk-123", "url": "http://10.0.0.7"}',
+                    detail={"exc_class": "TensorZeroError"},
+                ),
+                PUBLIC_ERROR_MESSAGE,
+                id="upstream-text",
             ),
             pytest.param(
                 ErrorFrame(
                     message="max_turns_exceeded",
                     detail={"max_turns": 20, "exc_class": "MaxTurnsExceededError"},
                 ),
+                "max_turns_exceeded",
                 id="max_turns",
             ),
             pytest.param(
@@ -789,16 +801,31 @@ class TestPublicAllowlist:
                     message="Run was cancelled before completion",
                     detail={"exc_class": "RunCancelledError"},
                 ),
+                PUBLIC_ERROR_MESSAGE,
                 id="cancelled",
+            ),
+            pytest.param(
+                ErrorFrame(message="stopped_by_user", detail={"exc_class": "RunCancelledError"}),
+                "stopped_by_user",
+                id="consumer-token",
             ),
         ],
     )
     async def test_terminal_error_frames_render_with_their_detail(
-        self, frame: ErrorFrame
+        self, frame: ErrorFrame, public_message: str
     ) -> None:
         assert await _public([frame]) == [
-            PublicEvent("error", {"message": frame.message, "detail": frame.detail})
+            PublicEvent("error", {"message": public_message, "detail": frame.detail})
         ]
+
+    async def test_withheld_error_text_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        frame = ErrorFrame(message="upstream said: 502", detail={"exc_class": "TensorZeroError"})
+        with caplog.at_level(logging.WARNING, logger="t0_agents.wire.stages"):
+            await _public([frame])
+
+        [record] = caplog.records
+        assert "TensorZeroError" in record.getMessage()
+        assert "upstream said: 502" in record.getMessage()
 
     async def test_a_consumer_synthesised_bare_error_frame_still_renders(self) -> None:
         """The drop keys on the positive stamp, never on a missing
