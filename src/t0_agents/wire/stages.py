@@ -231,10 +231,20 @@ async def as_terminal_safe(
 
     ``asyncio.CancelledError`` derives from :class:`BaseException` and
     propagates — cancellation is not a wire event.
+
+    The stream ends at its first terminal frame — a :class:`DoneFrame`,
+    or an :class:`ErrorFrame` without ``detail["recoverable"]``: whatever
+    the upstream yields or raises after it never reaches the consumer, so
+    one run never ends twice. Wrap each run's frames, not a stream that
+    carries several runs.
     """
     try:
         async for frame in frames:
             yield frame
+            if isinstance(frame, DoneFrame) or (
+                isinstance(frame, ErrorFrame) and not frame.detail.get("recoverable")
+            ):
+                return
     except Exception as exc:
         detail: dict[str, Any] = {}
         if isinstance(exc, MaxTurnsExceededError):

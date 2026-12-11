@@ -252,6 +252,34 @@ class TestAsTerminalSafe:
             ),
         ]
 
+    @pytest.mark.parametrize(
+        "terminal",
+        [
+            pytest.param(
+                DoneFrame(
+                    turns=1, response_source="text", response_text="", inference_ids=("i1",)
+                ),
+                id="done",
+            ),
+            pytest.param(ErrorFrame(message="boom", detail={"exc_class": "X"}), id="error"),
+        ],
+    )
+    async def test_nothing_follows_the_terminal_frame(self, terminal: WireFrame) -> None:
+        after = TextDeltaFrame(block_id="b2", delta="late")
+        out = [
+            f
+            async for f in as_terminal_safe(
+                _raising_frames([terminal, after], RuntimeError("after the end"))
+            )
+        ]
+        assert out == [terminal]
+
+    async def test_a_recoverable_error_frame_is_not_terminal(self) -> None:
+        recoverable = ErrorFrame(message="retrying", detail={"recoverable": True})
+        done = _done()
+        out = [f async for f in as_terminal_safe(_stream_frames([recoverable, done]))]
+        assert out == [recoverable, done]
+
     async def test_a_bare_exception_falls_back_to_the_class_name(self) -> None:
         out = [f async for f in as_terminal_safe(_raising_frames([], TimeoutError()))]
         assert out == [
