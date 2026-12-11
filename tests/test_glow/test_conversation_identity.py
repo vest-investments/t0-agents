@@ -163,6 +163,28 @@ class TestConversationProviderResolution:
             assert names == {"svc_visible"}
 
 
+class TestPoolIdentityCap:
+    async def test_app_caps_one_identity_in_its_runtime(self) -> None:
+        app = App(
+            t0=_fake_t0(),
+            servers=[MCPServer(url="http://127.0.0.1:9/mcp", namespace="svc")],
+            pool_max_per_identity=1,
+        )
+        async with app.lifespan():
+            runtime = app._owned_client
+            assert runtime is not None
+            (base,) = runtime._handles
+            cred = ServerCredentials(headers={"X-User": "u1"})
+            held = await runtime._acquire_entry(
+                base, "conv:c-1", overlay=cred, elicitation_handler=None
+            )
+            with pytest.raises(ConfigurationError, match="pool_max_per_identity"):
+                await runtime._acquire_entry(
+                    base, "conv:c-2", overlay=cred, elicitation_handler=None
+                )
+            runtime._release_entry(held)
+
+
 class TestConversationMemory:
     def test_memory_requires_memory_enabled_agent(self) -> None:
         app = App(t0=_fake_t0())
