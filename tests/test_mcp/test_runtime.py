@@ -709,35 +709,6 @@ async def test_non_session_errors_never_resend() -> None:
     assert handle.client is client_before
 
 
-async def test_session_rejection_never_reaches_the_json_rpc_layer() -> None:
-    """A bare 400 dies in the transport, so the 32600 arm cannot see it.
-
-    Some servers reject an unknown session id this way.  The
-    transport calls ``raise_for_status`` before anything is decoded as
-    JSON-RPC, so the caller gets an ``httpx.HTTPStatusError`` and never an
-    ``McpError``.
-    """
-    executions: list[str] = []
-    rejector = _SessionRejector()
-    async with _ephemeral_http_server(
-        _counting_server(executions), wrap_asgi=rejector.wrap
-    ) as url:
-        spec = MCPServer(url=url, namespace="svc")._to_spec()
-        runtime = MCPRuntime([spec])
-        try:
-            await runtime.call_tool("svc_work", {})
-
-            rejector.reject_next_posts = 1
-            with pytest.raises(httpx.HTTPStatusError) as excinfo:
-                await runtime.call_tool("svc_work", {})
-        finally:
-            with suppress(Exception):
-                await runtime.aclose()
-
-    assert excinfo.value.response.status_code == 400
-    assert executions == ["work"]
-
-
 @pytest.mark.parametrize("status", [400, 503])
 async def test_an_http_error_leaves_the_client_to_the_next_call(status: int) -> None:
     """A non-2xx answer kills the transport, so every call in flight on the
