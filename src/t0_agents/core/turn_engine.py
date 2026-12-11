@@ -194,6 +194,32 @@ def is_recoverable(err: TensorZeroError) -> bool:
     return any(p.search(err.text) for p in RECOVERABLE_INFERENCE_PATTERNS)
 
 
+MAX_RAW_BYTES: Final[int] = 16384
+"""Truncation cap on the JSON-serialised raw tool event carried for
+debug surfaces. Larger than :data:`~t0_agents.wire.stages.MAX_ARG_BYTES` /
+:data:`~t0_agents.wire.stages.MAX_RESULT_BYTES` because the raw dict
+contains those fields plus the ``type`` discriminator and any future ones."""
+
+_TRUNC_INDICATOR: Final[str] = "…"
+
+
+def truncate_utf8(value: str, max_bytes: int) -> tuple[str, int | None]:
+    """Truncate ``value`` to ``max_bytes`` UTF-8 bytes.
+
+    Returns the possibly-truncated string and the original
+    ``len(value)`` when truncation happened, or ``None`` when the value
+    was already small enough. Truncates on byte length so the payload
+    stays bounded regardless of multi-byte code points; the indicator
+    character ``…`` (3 UTF-8 bytes) is appended after truncation, so a
+    value at exactly ``max_bytes`` is left alone.
+    """
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value, None
+    truncated = encoded[:max_bytes].decode("utf-8", errors="ignore")
+    return truncated + _TRUNC_INDICATOR, len(value)
+
+
 CORRECTIVE_RETRY_PREFIX: Final[str] = (
     "The previous response contained an invalid tool call that was rejected: "
 )

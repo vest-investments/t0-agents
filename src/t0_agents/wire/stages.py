@@ -35,6 +35,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple, assert_never
 
 from t0_agents.core.exceptions import MaxTurnsExceededError
+from t0_agents.core.turn_engine import MAX_RAW_BYTES, truncate_utf8
 from t0_agents.stream.events import (
     AgentEvent,
     DoneEvent,
@@ -78,14 +79,6 @@ MAX_ARG_BYTES: Final[int] = 8192
 MAX_RESULT_BYTES: Final[int] = 8192
 """Truncation cap on :class:`ToolResultEvent.result`."""
 
-MAX_RAW_BYTES: Final[int] = 16384
-"""Truncation cap on the JSON-serialised raw tool event carried for
-debug surfaces. Larger than :data:`MAX_ARG_BYTES` /
-:data:`MAX_RESULT_BYTES` because the raw dict contains those fields
-plus the ``type`` discriminator and any future ones."""
-
-_TRUNC_INDICATOR: Final[str] = "…"
-
 EMPTY_TURN_RETRY_TEXT: Final[str] = "I couldn't complete that — please try again."
 """Default belt text :func:`with_text_fallback` synthesises when a run
 produced neither streamed text nor a final response — the wire never
@@ -95,23 +88,6 @@ FALLBACK_BLOCK_ID: Final[str] = "thought-fallback"
 """Block id for synthesised fallback text (and the public ``done``
 payload id) when :class:`DoneFrame.inference_ids` is empty. Part of the
 frozen public contract."""
-
-
-def _truncate(value: str, max_bytes: int) -> tuple[str, int | None]:
-    """Truncate ``value`` to ``max_bytes`` UTF-8 bytes.
-
-    Returns the possibly-truncated string and the original
-    ``len(value)`` when truncation happened, or ``None`` when the value
-    was already small enough. Truncates on byte length so the wire
-    payload stays bounded regardless of multi-byte code points; the
-    indicator character ``…`` (3 UTF-8 bytes) is appended after
-    truncation, so a value at exactly ``max_bytes`` is left alone.
-    """
-    encoded = value.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return value, None
-    truncated = encoded[:max_bytes].decode("utf-8", errors="ignore")
-    return truncated + _TRUNC_INDICATOR, len(value)
 
 
 def _error_frame(error_type: str, message: str, detail: Mapping[str, Any]) -> ErrorFrame:
@@ -159,8 +135,8 @@ async def project(events: AsyncIterator[AgentEvent]) -> AsyncIterator[WireFrame]
                 )
             case ToolCallEvent():
                 args_json = json.dumps(event.arguments, ensure_ascii=False)
-                truncated_args, truncated_from = _truncate(args_json, MAX_ARG_BYTES)
-                raw_event_json, _ = _truncate(
+                truncated_args, truncated_from = truncate_utf8(args_json, MAX_ARG_BYTES)
+                raw_event_json, _ = truncate_utf8(
                     json.dumps(dataclasses.asdict(event), ensure_ascii=False),
                     MAX_RAW_BYTES,
                 )
@@ -172,10 +148,10 @@ async def project(events: AsyncIterator[AgentEvent]) -> AsyncIterator[WireFrame]
                     raw_event_json=raw_event_json,
                 )
             case ToolResultEvent():
-                truncated_result, truncated_from = _truncate(
+                truncated_result, truncated_from = truncate_utf8(
                     event.result, MAX_RESULT_BYTES
                 )
-                raw_event_json, _ = _truncate(
+                raw_event_json, _ = truncate_utf8(
                     json.dumps(dataclasses.asdict(event), ensure_ascii=False),
                     MAX_RAW_BYTES,
                 )
