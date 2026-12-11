@@ -234,6 +234,15 @@ async def test_streamed_send_records(conv_app: App) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_send_refuses_a_non_str_message(conv_app: App) -> None:
+    @conv_app.agent("t")
+    async def t(q: str) -> str:  # type: ignore[empty-body]
+        """T."""
+
+    with pytest.raises(TypeError, match="expects a str"):
+        t.conversation().send(["hi"])  # type: ignore[arg-type]
+
+
 def test_sequential_guard_blocks_an_unconsumed_send(conv_app: App) -> None:
     @conv_app.agent("t")
     async def t(q: str) -> str:  # type: ignore[empty-body]

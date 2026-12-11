@@ -141,6 +141,11 @@ class TestAgentConfig:
 
 
 class TestAgent:
+    @pytest.mark.parametrize("message", [["hi"], {"text": "hi"}])
+    async def test_invoke_refuses_a_non_str_message(self, message: Any) -> None:
+        with pytest.raises(TypeError, match="expects a str"):
+            _make_agent().invoke(message)
+
     def test_config_property(self) -> None:
         agent = _make_agent()
         assert agent.config.name == "test"

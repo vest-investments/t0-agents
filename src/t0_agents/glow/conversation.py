@@ -196,6 +196,10 @@ class Conversation(Generic[R]):
         ``FluentRun`` must be driven (awaited or its stream drained) before the
         next :meth:`send`.
         """
+        if not isinstance(message, str):
+            raise TypeError(
+                f"Conversation.send() expects a str message; got {type(message).__name__}."
+            )
         if self._pending is not None and not self._pending.consumed:
             raise ConfigurationError(
                 "Conversation.send(): the previous send() has not been "

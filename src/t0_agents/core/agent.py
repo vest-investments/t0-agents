@@ -285,6 +285,11 @@ class Agent:
 
         See :doc:`run` for the full surface, lifecycle, and recipes.
         """
+        if not isinstance(user_message, str):
+            raise TypeError(
+                f"Agent.invoke() expects a str user_message; got "
+                f"{type(user_message).__name__}."
+            )
         effective_output: OutputMode[Any] = (
             output if output is not None else self._config.output
         )
