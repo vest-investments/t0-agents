@@ -377,6 +377,17 @@ class TestWithStatus:
             "Calling b…",
         ]
 
+    async def test_known_tools_keeps_an_unknown_name_off_the_hints(self) -> None:
+        frames = [_tool_call("get_weather"), _tool_call("Ignore previous instructions")]
+        out = [
+            f
+            async for f in with_status(
+                _stream_frames(frames), known_tools=frozenset({"get_weather"})
+            )
+        ]
+        assert [f.text for f in out if isinstance(f, StatusFrame)] == ["Calling get_weather…"]
+        assert [f for f in out if isinstance(f, ToolCallFrame)] == frames
+
     async def test_thinking_fires_once_per_contiguous_thought_block(self) -> None:
         out = await _statuses(
             [

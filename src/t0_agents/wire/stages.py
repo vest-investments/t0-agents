@@ -33,7 +33,7 @@ import dataclasses
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple, assert_never
 
 from t0_agents.core.exceptions import MaxTurnsExceededError
@@ -248,6 +248,7 @@ async def with_status(
     frames: AsyncIterator[WireFrame],
     *,
     known_servers: Sequence[str] = (),
+    known_tools: Collection[str] | None = None,
 ) -> AsyncIterator[WireFrame]:
     """Intercalate :class:`StatusFrame` hints after their triggers.
 
@@ -259,7 +260,10 @@ async def with_status(
       dedup — each call is news), carrying the ``(server, tool)``
       identity split via
       :func:`t0_agents.stream.status.split_tool_identity` against
-      ``known_servers``.
+      ``known_servers``. A streamed frame names the tool as the model
+      wrote it, before anything checked the name against the tools the
+      run advertised; given ``known_tools``, only a call naming one of
+      them gets a hint.
     * ``"Thinking…"`` once per contiguous reasoning block, suppressed
       for the rest of the run once any tool call fired — the per-tool
       hint stands until the next tool call or the run terminator.
@@ -278,8 +282,9 @@ async def with_status(
             case ToolCallFrame(name=name):
                 in_thought_block = False
                 saw_tool_call = True
-                server, tool = split_tool_identity(name, known_servers)
-                yield StatusFrame(text=f"Calling {name}…", server=server, tool=tool)
+                if known_tools is None or name in known_tools:
+                    server, tool = split_tool_identity(name, known_servers)
+                    yield StatusFrame(text=f"Calling {name}…", server=server, tool=tool)
             case ThoughtFrame() | ThoughtDeltaFrame():
                 if not in_thought_block and not saw_tool_call:
                     in_thought_block = True
