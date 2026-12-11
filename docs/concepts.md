@@ -59,7 +59,7 @@ if not has_tool_calls(response.content):
 
 ```python
 tool_results = await execute_tool_calls(mcp_client, response.content, tool_timeout)
-# or: execute_tool_calls_parallel() for concurrent dispatch via asyncio.gather
+# or: execute_tool_calls_parallel() for concurrent dispatch
 ```
 
 Each `ToolCall` is dispatched to `client.call_tool()`, producing a `CallToolResult`. Errors at every level (hallucinated tool name, invalid JSON arguments, `ToolError`, `McpError`, unexpected exceptions) are caught and converted to error-string `ToolResult` payloads so the LLM can read and retry.

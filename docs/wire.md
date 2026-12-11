@@ -121,10 +121,15 @@ async for name, data in public_allowlist(frames):
   consumes the same bounded strings.
 - **`as_terminal_safe(frames)`** — a raised exception becomes one
   terminal `ErrorFrame` (see above); `asyncio.CancelledError`
-  propagates — cancellation is not a wire event.
-- **`with_status(frames, *, known_servers=())`** — intercalates
+  propagates — cancellation is not a wire event. The stream ends at its
+  first terminal frame (a `DoneFrame`, or an `ErrorFrame` without
+  `detail["recoverable"]`), so one run never ends twice: wrap each
+  run's frames, not a stream carrying several runs.
+- **`with_status(frames, *, known_servers=(), known_tools=None)`** — intercalates
   `StatusFrame` hints after their triggers: `"Calling {name}…"` per
-  tool call (identity split against `known_servers`), `"Thinking…"`
+  tool call (identity split against `known_servers`; given
+  `known_tools`, only for a name in it — a streamed call names the tool
+  as the model wrote it, before any check), `"Thinking…"`
   once per contiguous reasoning block, suppressed after any tool call;
   the terminal `DoneFrame`/`ErrorFrame` re-arms, a recoverable error
   frame only ends the current thought block.
@@ -148,7 +153,12 @@ async for name, data in public_allowlist(frames):
   frozen names. Tool activity, reasoning, and turn markers are
   **dropped** — arguments, results, and thought content never reach a
   public client — and so are recoverable error frames: the public
-  `error` event is terminal.
+  `error` event is terminal. A library-built error frame (it carries
+  `detail["exc_class"]`) holds the exception's text, which can quote an
+  upstream service's error body; it renders only when it is a bare
+  token (`max_turns_exceeded`, or a token the consumer wrote over it),
+  otherwise as `PUBLIC_ERROR_MESSAGE` (`"run_failed"`), with the text
+  logged at WARNING. `detail` renders unchanged.
 
 ## The public wire (frozen)
 

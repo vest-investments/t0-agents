@@ -128,7 +128,7 @@ result = await run_agent(
 
 **Sequential** (default): `execute_tool_calls` awaits each `ToolCall` block in turn. Safer for tools that share resources or have side effects.
 
-**Parallel** (`parallel_tools=True`): `execute_tool_calls_parallel` dispatches concurrently via `asyncio.gather`. Faster for I/O-bound tools. Result order is preserved regardless of completion order.
+**Parallel** (`parallel_tools=True`): `execute_tool_calls_parallel` dispatches concurrently. Faster for I/O-bound tools. Result order is preserved regardless of completion order. Set `max_parallel_tools` to bound the calls in flight per round: without it, one model response decides how many calls hit your tools at once.
 
 ```python
 result = await run_agent(

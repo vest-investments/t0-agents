@@ -55,7 +55,7 @@ the shared per-server clients exactly as described above.  See
 
 ## L1: Intra-turn parallel tool execution
 
-When a model decides several tool calls in one assistant turn are independent, TensorZero returns them in the same `ChatInferenceResponse.content` list. The agent loop can either await each one in sequence or fan them out with `asyncio.gather`.
+When a model decides several tool calls in one assistant turn are independent, TensorZero returns them in the same `ChatInferenceResponse.content` list. The agent loop can either await each one in sequence or dispatch them concurrently.
 
 ```python
 agent = Agent(
@@ -70,7 +70,9 @@ agent = Agent(
 result = await agent.invoke("Fetch the abstracts of arXiv 2401.0001, 2401.0002, 2401.0003")
 ```
 
-With `parallel_tools=False` (the default) the three abstract fetches run one after the other and the run takes ~3 × the per-call latency. With `parallel_tools=True` they overlap and the run takes ~1 × the per-call latency. Result order is preserved regardless of completion order — `asyncio.gather` returns in argument order, not completion order.
+With `parallel_tools=False` (the default) the three abstract fetches run one after the other and the run takes ~3 × the per-call latency. With `parallel_tools=True` they overlap and the run takes ~1 × the per-call latency. Result order is preserved regardless of completion order.
+
+`max_parallel_tools` bounds the fan-out: with `max_parallel_tools=8`, a round of twenty calls runs at most eight at a time and the rest wait for a slot. The default `None` dispatches the whole round at once, so the number of calls in flight is whatever the model emitted. If one call aborts the run (a guardrail's hard block raises `GuardrailBlockedError`), the round's other calls are cancelled and that error propagates as itself.
 
 The same flag is accepted by the low-level [`run_agent`](api-reference.md#run_agent) entry point, the [`Agent`](agent.md) class, and the [`Run.events`](streaming.md) variant.
 
@@ -80,8 +82,8 @@ The default is intentionally safe. Flip it to `True` only when **all** of these 
 
 - Every tool the agent might call is **idempotent** or otherwise safe to run alongside its siblings.
 - No tool mutates shared per-session state that another tool reads in the same turn.
-- The configured guardrails are themselves race-safe under `asyncio.gather`. The built-in `max_cost` and `max_tool_calls` are; **`require_approval` is not** (it would fan out N approval prompts to one human in the same turn — see [Guardrails / Production considerations](guardrails.md#parallel_toolstrue)).
-- Provider and tool rate limits can absorb the burst — `asyncio.gather` collapses N latency budgets into one but multiplies your peak QPS.
+- The configured guardrails are themselves race-safe under concurrent dispatch. The built-in `max_cost` and `max_tool_calls` are; **`require_approval` is not** (it would fan out N approval prompts to one human in the same turn — see [Guardrails / Production considerations](guardrails.md#parallel_toolstrue)).
+- Provider and tool rate limits can absorb the burst — concurrent dispatch collapses N latency budgets into one but multiplies your peak QPS. `max_parallel_tools` caps it per round.
 
 When in doubt, leave it off and turn it on per-agent once you have read the [Production checklist](production.md#parallel-vs-sequential-tool-execution).
 
