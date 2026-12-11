@@ -2095,3 +2095,36 @@ class TestConversationView:
             with pytest.raises(Exception):
                 await view.call_tool("svc_hello", {})
             assert runtime.client_counts().identity == 0
+
+    async def test_connect_failure_keeps_an_entry_a_sibling_still_holds(
+        self,
+    ) -> None:
+        """Two calls lease one entry; the first connect fails and the
+        sibling, queued behind it, connects the re-minted client.  The
+        failing call must not drop the entry from under the sibling, which
+        would leave its live client outside the pool, never reused and
+        never closed."""
+        executions: list[str] = []
+        rejector = _SessionRejector(status=503)
+        rejector.reject_next_posts = 1
+        async with _ephemeral_http_server(
+            _counting_server(executions), wrap_asgi=rejector.wrap
+        ) as url:
+            spec = MCPServer(url=url, namespace="svc")._to_spec()
+            async with MCPRuntime([spec]) as runtime:
+                view = runtime.for_conversation(
+                    "c-a",
+                    overlays={"svc": ServerCredentials(headers={"X-User": "u"})},
+                )
+                failed, survived = await asyncio.gather(
+                    view.call_tool("svc_work", {}),
+                    view.call_tool("svc_work", {}),
+                    return_exceptions=True,
+                )
+                assert isinstance(failed, BaseException)
+                assert not isinstance(survived, BaseException)
+                assert survived.data == "done"
+                assert runtime.client_counts().identity == 1
+                (entry,) = runtime._pool.values()
+                assert entry.handle._connected
+        assert executions == ["work"]

@@ -1147,8 +1147,13 @@ class MCPRuntime:
 
         Only removes the mapping when it still points at this entry —
         a concurrent re-mint under the same key must not be clobbered.
-        The dead handle closes off-path like every eviction.
+        The dead handle closes off-path like every eviction.  While
+        another lease still holds the entry nothing is dropped: that
+        lease connects the re-minted client itself, and the last lease
+        to fail discards.
         """
+        if entry.active > 1:
+            return
         if self._pool.get(key) is entry:
             del self._pool[key]
         self._schedule_close(entry.handle)
