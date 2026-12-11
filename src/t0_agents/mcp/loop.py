@@ -36,6 +36,7 @@ from tensorzero.types import ChatInferenceResponse, TensorZeroError
 
 from t0_agents.core.exceptions import T0AgentsFatalError
 from t0_agents.core.turn_engine import (
+    MAX_RAW_BYTES,
     RECOVERABLE_INFERENCE_PATTERNS,
     RECOVERABLE_INFERENCE_STATUS_CODES,
     TurnState,
@@ -52,6 +53,7 @@ from t0_agents.core.turn_engine import (
     salvage_tool_arguments,
     seed_messages,
     strip_thoughts,
+    truncate_utf8,
     validate_run_inputs,
 )
 from t0_agents.core.types import (
@@ -164,8 +166,10 @@ async def _execute_single_tool_call(
       dispatches with the recovered dict (WARNING, sizes only); anything
       else → ``ToolResult`` with an ``"ERROR: invalid JSON arguments..."``
       payload that the LLM can read on the next turn and (potentially)
-      retry from.  The streaming assembler applies the same rule before
-      its rebuild, so both loops accept and refuse the same inputs.
+      retry from, carrying the raw string cut at
+      :data:`~t0_agents.core.turn_engine.MAX_RAW_BYTES`.  The streaming
+      assembler applies the same rule before its rebuild, so both loops
+      accept and refuse the same inputs.
     * ``ToolError`` (the tool itself raised) → ``"ERROR: tool execution
       failed: <e>"``.
     * ``McpError`` (MCP protocol error, including timeout code
@@ -204,8 +208,14 @@ async def _execute_single_tool_call(
     if arguments is None:
         salvaged = salvage_tool_arguments(block.raw_arguments)
         if salvaged is None:
-            logger.error("Tool %r: invalid JSON arguments: %s", name, block.raw_arguments)
-            return _error(f"ERROR: invalid JSON arguments from LLM: {block.raw_arguments}")
+            shown, _ = truncate_utf8(block.raw_arguments, MAX_RAW_BYTES)
+            logger.error(
+                "Tool %r: invalid JSON arguments (%d chars): %s",
+                name,
+                len(block.raw_arguments),
+                shown,
+            )
+            return _error(f"ERROR: invalid JSON arguments from LLM: {shown}")
         logger.warning(
             "Tool %r: salvaged tool-call JSON arguments "
             "(%d chars parsed, %d trailing chars discarded)",

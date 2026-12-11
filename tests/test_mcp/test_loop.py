@@ -14,6 +14,7 @@ parallel execution, and the full error contract (``ToolError`` / ``McpError`` /
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, cast
 from uuid import uuid4
 
@@ -31,6 +32,7 @@ from t0_agents.core.middleware.builtins import (
     _CumulativeUsage,
     _UsageRollupToolProvider,
 )
+from t0_agents.core.turn_engine import MAX_RAW_BYTES
 from t0_agents.core.types import ToolCallUsage, ToolProvider
 from t0_agents.guardrails.base import GuardrailContext
 from t0_agents.guardrails.runtime import GuardedToolProvider
@@ -186,6 +188,22 @@ class TestExecuteToolCalls:
         assert "{not valid json" in results[0].result
         # Verify call_tool was NOT invoked when arguments is None.
         assert client.call_tool_invocations == []
+
+    async def test_oversized_invalid_arguments_are_cut_in_the_result_and_the_log(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        raw = "{" + "x" * 200_000
+        with caplog.at_level(logging.ERROR, logger="t0_agents.mcp.loop"):
+            [result] = await execute_tool_calls(
+                cast(Client[Any], FakeMCPClient(call_results={})),
+                [_tool_call(null_args=True, raw_arguments=raw)],
+            )
+
+        assert result.result.startswith("ERROR: invalid JSON arguments from LLM: {xxx")
+        assert len(result.result.encode()) < MAX_RAW_BYTES + 100
+        [record] = caplog.records
+        assert "200001 chars" in record.getMessage()
+        assert len(record.getMessage()) < MAX_RAW_BYTES + 100
 
     async def test_arguments_none_with_closing_noise_is_salvaged(self) -> None:
         """A complete object plus a trailing ``}`` is dispatched with the
