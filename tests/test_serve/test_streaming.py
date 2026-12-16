@@ -15,6 +15,7 @@ from t0_agents.core.agent import Agent
 from t0_agents.core.config import AgentConfig
 from t0_agents.core.exceptions import ConfigurationError
 from t0_agents.serve import create_app
+from t0_agents.serve.streaming_routes import _parse_tags_query
 from tests._fake_t0 import (
     FakeT0,
     chat_chunk,
@@ -501,3 +502,8 @@ def test_session_provider_mode_via_create_app(
             if frame["type"] == "done":
                 break
     assert collected[-1]["result"]["response"] == "provider path"
+
+
+def test_a_too_deeply_nested_tags_query_is_a_value_error() -> None:
+    with pytest.raises(ValueError, match="nested too deeply"):
+        _parse_tags_query("[" * 100_000 + "]" * 100_000)

@@ -841,6 +841,13 @@ to have.
 by the server's `timestamp`, which has second granularity — two rounds
 of one turn regularly share a second.
 
+Neither reader shows the corrective message the loop sends when the
+gateway rejects a tool call (it opens with
+`turn_engine.CORRECTIVE_RETRY_PREFIX`): `load_transcript` emits the
+message the rejected round began from instead, and `list_conversations`
+never takes it as a title, preview or turn. `load_history` still
+replays it — the model was shown it.
+
 ### Read-after-write timing
 
 Whether the row for an inference is visible to `list_inferences` when

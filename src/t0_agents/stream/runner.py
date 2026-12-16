@@ -95,6 +95,7 @@ class StreamingAgentLoop:
         max_turns: int = 20,
         tool_timeout: float | None = 30.0,
         parallel_tools: bool = False,
+        max_parallel_tools: int | None = None,
         terminal_tools: tuple[str, ...] = (),
         replay_thoughts: bool = False,
         dryrun: bool = False,
@@ -179,6 +180,7 @@ class StreamingAgentLoop:
             system=system,
             system_arguments=system_arguments,
             entry_point="StreamingAgentLoop.stream",
+            max_parallel_tools=max_parallel_tools,
         )
         mcp_tools = (
             await tool_provider.list_tools() if tool_provider is not None else []
@@ -333,6 +335,7 @@ class StreamingAgentLoop:
                 tool_call_blocks,
                 tool_timeout,
                 parallel=parallel_tools,
+                max_parallel=max_parallel_tools,
                 progress_callback=progress_callback,
             )
             for tc_event, outcome in zip(

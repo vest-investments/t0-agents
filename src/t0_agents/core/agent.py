@@ -285,6 +285,11 @@ class Agent:
 
         See :doc:`run` for the full surface, lifecycle, and recipes.
         """
+        if not isinstance(user_message, str):
+            raise TypeError(
+                f"Agent.invoke() expects a str user_message; got "
+                f"{type(user_message).__name__}."
+            )
         effective_output: OutputMode[Any] = (
             output if output is not None else self._config.output
         )
@@ -430,6 +435,7 @@ class Agent:
             max_turns=self._config.max_turns,
             tool_timeout=self._config.tool_timeout,
             parallel_tools=self._config.parallel_tools,
+            max_parallel_tools=self._config.max_parallel_tools,
             terminal_tools=self._config.terminal_tools,
             replay_thoughts=self._config.replay_thoughts,
             dryrun=self._config.dryrun,
@@ -485,6 +491,7 @@ class Agent:
             max_turns=self._config.max_turns,
             tool_timeout=self._config.tool_timeout,
             parallel_tools=self._config.parallel_tools,
+            max_parallel_tools=self._config.max_parallel_tools,
             terminal_tools=self._config.terminal_tools,
             replay_thoughts=self._config.replay_thoughts,
             dryrun=self._config.dryrun,

@@ -347,6 +347,22 @@ async def test_assembler_second_object_is_not_salvaged() -> None:
     assert assembler.invalid_tool_args == {"c1": raw}
 
 
+async def test_a_deeply_nested_chunk_after_a_whole_object_is_an_invalid_call() -> None:
+    deep = "[" * 100_000 + "]" * 100_000
+    events = await _drain(
+        [
+            chat_chunk([tool_call_chunk("get_series", '{"a": 1}', block_id="0")]),
+            chat_chunk([tool_call_chunk("", deep, block_id="0")]),
+            final_chunk(),
+        ]
+    )
+
+    assert [type(e) for e in events if isinstance(e, ErrorEvent | ToolCallEvent)] == [
+        ErrorEvent,
+        ToolCallEvent,
+    ]
+
+
 async def test_assembler_splits_same_name_gemini_calls_streamed_under_one_id() -> None:
     """Gateway 2026.6.0's shape for three parallel Gemini calls to one tool.
 

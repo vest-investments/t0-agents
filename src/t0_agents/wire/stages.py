@@ -31,10 +31,13 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+import logging
+import re
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple, assert_never
 
 from t0_agents.core.exceptions import MaxTurnsExceededError
+from t0_agents.core.turn_engine import MAX_RAW_BYTES, truncate_utf8
 from t0_agents.stream.events import (
     AgentEvent,
     DoneEvent,
@@ -78,40 +81,24 @@ MAX_ARG_BYTES: Final[int] = 8192
 MAX_RESULT_BYTES: Final[int] = 8192
 """Truncation cap on :class:`ToolResultEvent.result`."""
 
-MAX_RAW_BYTES: Final[int] = 16384
-"""Truncation cap on the JSON-serialised raw tool event carried for
-debug surfaces. Larger than :data:`MAX_ARG_BYTES` /
-:data:`MAX_RESULT_BYTES` because the raw dict contains those fields
-plus the ``type`` discriminator and any future ones."""
-
-_TRUNC_INDICATOR: Final[str] = "…"
-
 EMPTY_TURN_RETRY_TEXT: Final[str] = "I couldn't complete that — please try again."
 """Default belt text :func:`with_text_fallback` synthesises when a run
 produced neither streamed text nor a final response — the wire never
 ends a successful run blank. Part of the frozen public contract."""
 
+PUBLIC_ERROR_MESSAGE: Final[str] = "run_failed"
+"""Public ``error`` message that stands in for the text of a library-built
+terminal failure (one carrying ``detail["exc_class"]``) unless that text is
+already a bare token. Part of the frozen public contract."""
+
+_PUBLIC_TOKEN: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+logger = logging.getLogger(__name__)
+
 FALLBACK_BLOCK_ID: Final[str] = "thought-fallback"
 """Block id for synthesised fallback text (and the public ``done``
 payload id) when :class:`DoneFrame.inference_ids` is empty. Part of the
 frozen public contract."""
-
-
-def _truncate(value: str, max_bytes: int) -> tuple[str, int | None]:
-    """Truncate ``value`` to ``max_bytes`` UTF-8 bytes.
-
-    Returns the possibly-truncated string and the original
-    ``len(value)`` when truncation happened, or ``None`` when the value
-    was already small enough. Truncates on byte length so the wire
-    payload stays bounded regardless of multi-byte code points; the
-    indicator character ``…`` (3 UTF-8 bytes) is appended after
-    truncation, so a value at exactly ``max_bytes`` is left alone.
-    """
-    encoded = value.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return value, None
-    truncated = encoded[:max_bytes].decode("utf-8", errors="ignore")
-    return truncated + _TRUNC_INDICATOR, len(value)
 
 
 def _error_frame(error_type: str, message: str, detail: Mapping[str, Any]) -> ErrorFrame:
@@ -159,8 +146,8 @@ async def project(events: AsyncIterator[AgentEvent]) -> AsyncIterator[WireFrame]
                 )
             case ToolCallEvent():
                 args_json = json.dumps(event.arguments, ensure_ascii=False)
-                truncated_args, truncated_from = _truncate(args_json, MAX_ARG_BYTES)
-                raw_event_json, _ = _truncate(
+                truncated_args, truncated_from = truncate_utf8(args_json, MAX_ARG_BYTES)
+                raw_event_json, _ = truncate_utf8(
                     json.dumps(dataclasses.asdict(event), ensure_ascii=False),
                     MAX_RAW_BYTES,
                 )
@@ -172,10 +159,10 @@ async def project(events: AsyncIterator[AgentEvent]) -> AsyncIterator[WireFrame]
                     raw_event_json=raw_event_json,
                 )
             case ToolResultEvent():
-                truncated_result, truncated_from = _truncate(
+                truncated_result, truncated_from = truncate_utf8(
                     event.result, MAX_RESULT_BYTES
                 )
-                raw_event_json, _ = _truncate(
+                raw_event_json, _ = truncate_utf8(
                     json.dumps(dataclasses.asdict(event), ensure_ascii=False),
                     MAX_RAW_BYTES,
                 )
@@ -244,10 +231,20 @@ async def as_terminal_safe(
 
     ``asyncio.CancelledError`` derives from :class:`BaseException` and
     propagates — cancellation is not a wire event.
+
+    The stream ends at its first terminal frame — a :class:`DoneFrame`,
+    or an :class:`ErrorFrame` without ``detail["recoverable"]``: whatever
+    the upstream yields or raises after it never reaches the consumer, so
+    one run never ends twice. Wrap each run's frames, not a stream that
+    carries several runs.
     """
     try:
         async for frame in frames:
             yield frame
+            if isinstance(frame, DoneFrame) or (
+                isinstance(frame, ErrorFrame) and not frame.detail.get("recoverable")
+            ):
+                return
     except Exception as exc:
         detail: dict[str, Any] = {}
         if isinstance(exc, MaxTurnsExceededError):
@@ -261,6 +258,7 @@ async def with_status(
     frames: AsyncIterator[WireFrame],
     *,
     known_servers: Sequence[str] = (),
+    known_tools: Collection[str] | None = None,
 ) -> AsyncIterator[WireFrame]:
     """Intercalate :class:`StatusFrame` hints after their triggers.
 
@@ -272,7 +270,10 @@ async def with_status(
       dedup — each call is news), carrying the ``(server, tool)``
       identity split via
       :func:`t0_agents.stream.status.split_tool_identity` against
-      ``known_servers``.
+      ``known_servers``. A streamed frame names the tool as the model
+      wrote it, before anything checked the name against the tools the
+      run advertised; given ``known_tools``, only a call naming one of
+      them gets a hint.
     * ``"Thinking…"`` once per contiguous reasoning block, suppressed
       for the rest of the run once any tool call fired — the per-tool
       hint stands until the next tool call or the run terminator.
@@ -291,8 +292,9 @@ async def with_status(
             case ToolCallFrame(name=name):
                 in_thought_block = False
                 saw_tool_call = True
-                server, tool = split_tool_identity(name, known_servers)
-                yield StatusFrame(text=f"Calling {name}…", server=server, tool=tool)
+                if known_tools is None or name in known_tools:
+                    server, tool = split_tool_identity(name, known_servers)
+                    yield StatusFrame(text=f"Calling {name}…", server=server, tool=tool)
             case ThoughtFrame() | ThoughtDeltaFrame():
                 if not in_thought_block and not saw_tool_call:
                     in_thought_block = True
@@ -420,6 +422,18 @@ async def with_text_fallback(
                 assert_never(frame)
 
 
+def _public_error_message(message: str, detail: Mapping[str, Any]) -> str:
+    if "exc_class" not in detail or _PUBLIC_TOKEN.fullmatch(message):
+        return message
+    logged, _ = truncate_utf8(message, MAX_RAW_BYTES)
+    logger.warning(
+        "Terminal error text withheld from the public wire (exc_class=%s): %s",
+        detail["exc_class"],
+        logged,
+    )
+    return PUBLIC_ERROR_MESSAGE
+
+
 class PublicEvent(NamedTuple):
     """One public wire event: a frozen ``name`` plus its payload dict.
 
@@ -454,9 +468,19 @@ async def public_allowlist(
     remapped to ``status``: the run already handled the anomaly (the
     model was re-prompted), and surfacing the mechanics would only make
     a client seal a bubble that is still streaming. Every other error
-    frame renders unchanged, including consumer-synthesised ones with
-    an empty ``detail`` — the drop keys on the positive stamp, never on
-    the absence of ``exc_class``.
+    frame renders, including consumer-synthesised ones with an empty
+    ``detail`` — the drop keys on the positive stamp, never on the
+    absence of ``exc_class``.
+
+    A terminal frame the library built from an exception (it carries
+    ``detail["exc_class"]``) has the exception's text as its ``message``,
+    and that text can hold anything an upstream service put in its error.
+    It renders only when it is a bare token (``max_turns_exceeded``, or a
+    token the consumer wrote over it); any other text renders as
+    :data:`PUBLIC_ERROR_MESSAGE` and is logged at WARNING instead.
+    ``detail`` renders unchanged, so ``exc_class`` still names the
+    failure. Frames without ``exc_class`` render their message as the
+    consumer wrote it.
 
     Payload shapes are frozen exactly as production emits them,
     including which payloads carry a ``"type"`` field and which do not.
@@ -477,7 +501,9 @@ async def public_allowlist(
             case ErrorFrame(detail=detail) if detail.get("recoverable"):
                 continue
             case ErrorFrame(message=message, detail=detail):
-                yield PublicEvent("error", {"message": message, "detail": detail})
+                yield PublicEvent(
+                    "error", {"message": _public_error_message(message, detail), "detail": detail}
+                )
             case StatusFrame(text=text, server=server, tool=tool):
                 yield PublicEvent(
                     "status", {"text": text, "server": server, "tool": tool}
@@ -508,7 +534,7 @@ async def public_allowlist(
                 # mid-conversation.
                 try:
                     schema: Any = json.loads(schema_json) if schema_json else {}
-                except (json.JSONDecodeError, TypeError):
+                except (json.JSONDecodeError, TypeError, RecursionError):
                     schema = {}
                 yield PublicEvent(
                     "elicitation_request",
@@ -549,6 +575,7 @@ __all__ = [
     "MAX_ARG_BYTES",
     "MAX_RAW_BYTES",
     "MAX_RESULT_BYTES",
+    "PUBLIC_ERROR_MESSAGE",
     "PublicEvent",
     "as_terminal_safe",
     "project",

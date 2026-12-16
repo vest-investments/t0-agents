@@ -407,6 +407,7 @@ class App:
         max_turns: int = _UNSET,
         tool_timeout: float | None = _UNSET,
         parallel_tools: bool = _UNSET,
+        max_parallel_tools: int | None = _UNSET,
         terminal_tools: list[str] | tuple[str, ...] = _UNSET,
         replay_thoughts: bool = _UNSET,
         dryrun: bool = _UNSET,
@@ -436,8 +437,8 @@ class App:
         1:1 onto the corresponding
         :class:`~t0_agents.core.config.AgentConfig` field (``model``,
         ``variant``, ``params``, ``cache``, ``max_turns``,
-        ``tool_timeout``, ``parallel_tools``, ``terminal_tools``,
-        ``replay_thoughts``, ``dryrun``,
+        ``tool_timeout``, ``parallel_tools``, ``max_parallel_tools``,
+        ``terminal_tools``, ``replay_thoughts``, ``dryrun``,
         ``tool_choice``, ``tags``, ``namespace``, ``memory``,
         ``memory_strategy``, ``middleware``, ``usage_ledger``).  Omitted knobs keep their
         ``AgentConfig`` defaults; supplied knobs are layered over any
@@ -498,6 +499,7 @@ class App:
             "max_turns": max_turns,
             "tool_timeout": tool_timeout,
             "parallel_tools": parallel_tools,
+            "max_parallel_tools": max_parallel_tools,
             "terminal_tools": terminal_tools,
             "replay_thoughts": replay_thoughts,
             "dryrun": dryrun,

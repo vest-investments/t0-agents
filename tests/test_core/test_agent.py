@@ -130,6 +130,10 @@ class TestAgentConfig:
         cfg = AgentConfig(name="a", function_name="f", tool_timeout=None)
         assert cfg.tool_timeout is None
 
+    def test_zero_max_parallel_tools_raises(self) -> None:
+        with pytest.raises(ConfigurationError, match="max_parallel_tools"):
+            AgentConfig(name="a", function_name="f", max_parallel_tools=0)
+
 
 # ---------------------------------------------------------------------------
 # TestAgent — construction and field forwarding
@@ -137,6 +141,11 @@ class TestAgentConfig:
 
 
 class TestAgent:
+    @pytest.mark.parametrize("message", [["hi"], {"text": "hi"}])
+    async def test_invoke_refuses_a_non_str_message(self, message: Any) -> None:
+        with pytest.raises(TypeError, match="expects a str"):
+            _make_agent().invoke(message)
+
     def test_config_property(self) -> None:
         agent = _make_agent()
         assert agent.config.name == "test"

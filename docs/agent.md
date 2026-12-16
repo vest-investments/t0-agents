@@ -195,7 +195,8 @@ Frozen-shape dataclass (slots, no inheritance). Validation runs in `__post_init_
 | `function_name` | `str` | *(required)* | TensorZero function name. Must match an entry in your `tensorzero.toml`. |
 | `max_turns` | `int` | `20` | Hard cap on inference turns before `MaxTurnsExceededError`. Must be `> 0`. |
 | `tool_timeout` | `float \| None` | `30.0` | Per-tool-call timeout in seconds. `None` resolves to the 30-second default. Must be positive when not `None`. |
-| `parallel_tools` | `bool` | `False` | When `True`, tool calls in the same turn dispatch concurrently via `asyncio.gather`. |
+| `parallel_tools` | `bool` | `False` | When `True`, tool calls in the same turn dispatch concurrently. A call that aborts the run cancels the others. |
+| `max_parallel_tools` | `int \| None` | `None` | Under `parallel_tools`, the most tool calls of one round in flight at once; the rest wait for a slot. `None` dispatches the whole round at once. Must be `>= 1`. |
 | `terminal_tools` | `tuple[str, ...]` | `()` | Tool names or globs whose execution *is* the reply. A round calling only these, with no errored result and text of its own, ends the turn without a further inference. Entries must be non-empty. |
 | `replay_thoughts` | `bool` | `False` | Keep each round's `Thought` blocks in the transcript the next round of the same turn is built from. Set it when the provider expects the previous rounds' reasoning back while the turn still carries tools — DeepSeek, and Gemini 3, whose thought signature must return on the call it signs; earlier turns are stripped regardless. |
 | `dryrun` | `bool` | `False` | Forwarded to every `t0.inference(...)` call (skips logging and billing). |

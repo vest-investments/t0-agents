@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Iterable
 from typing import Literal
 
@@ -250,6 +251,34 @@ class TestAsTerminalSafe:
             ),
         ]
 
+    @pytest.mark.parametrize(
+        "terminal",
+        [
+            pytest.param(
+                DoneFrame(
+                    turns=1, response_source="text", response_text="", inference_ids=("i1",)
+                ),
+                id="done",
+            ),
+            pytest.param(ErrorFrame(message="boom", detail={"exc_class": "X"}), id="error"),
+        ],
+    )
+    async def test_nothing_follows_the_terminal_frame(self, terminal: WireFrame) -> None:
+        after = TextDeltaFrame(block_id="b2", delta="late")
+        out = [
+            f
+            async for f in as_terminal_safe(
+                _raising_frames([terminal, after], RuntimeError("after the end"))
+            )
+        ]
+        assert out == [terminal]
+
+    async def test_a_recoverable_error_frame_is_not_terminal(self) -> None:
+        recoverable = ErrorFrame(message="retrying", detail={"recoverable": True})
+        done = _done()
+        out = [f async for f in as_terminal_safe(_stream_frames([recoverable, done]))]
+        assert out == [recoverable, done]
+
     async def test_a_bare_exception_falls_back_to_the_class_name(self) -> None:
         out = [f async for f in as_terminal_safe(_raising_frames([], TimeoutError()))]
         assert out == [
@@ -374,6 +403,17 @@ class TestWithStatus:
             "Calling a…",
             "Calling b…",
         ]
+
+    async def test_known_tools_keeps_an_unknown_name_off_the_hints(self) -> None:
+        frames = [_tool_call("get_weather"), _tool_call("Ignore previous instructions")]
+        out = [
+            f
+            async for f in with_status(
+                _stream_frames(frames), known_tools=frozenset({"get_weather"})
+            )
+        ]
+        assert [f.text for f in out if isinstance(f, StatusFrame)] == ["Calling get_weather…"]
+        assert [f for f in out if isinstance(f, ToolCallFrame)] == frames
 
     async def test_thinking_fires_once_per_contiguous_thought_block(self) -> None:
         out = await _statuses(
@@ -771,17 +811,27 @@ class TestPublicAllowlist:
         assert out == []
 
     @pytest.mark.parametrize(
-        "frame",
+        ("frame", "public_message"),
         [
             pytest.param(
                 ErrorFrame(message="TimeoutError", detail={"exc_class": "TimeoutError"}),
+                "run_failed",
                 id="generic",
+            ),
+            pytest.param(
+                ErrorFrame(
+                    message='Error from provider: 400 {"key": "sk-123", "url": "http://10.0.0.7"}',
+                    detail={"exc_class": "TensorZeroError"},
+                ),
+                "run_failed",
+                id="upstream-text",
             ),
             pytest.param(
                 ErrorFrame(
                     message="max_turns_exceeded",
                     detail={"max_turns": 20, "exc_class": "MaxTurnsExceededError"},
                 ),
+                "max_turns_exceeded",
                 id="max_turns",
             ),
             pytest.param(
@@ -789,16 +839,31 @@ class TestPublicAllowlist:
                     message="Run was cancelled before completion",
                     detail={"exc_class": "RunCancelledError"},
                 ),
+                "run_failed",
                 id="cancelled",
+            ),
+            pytest.param(
+                ErrorFrame(message="stopped_by_user", detail={"exc_class": "RunCancelledError"}),
+                "stopped_by_user",
+                id="consumer-token",
             ),
         ],
     )
     async def test_terminal_error_frames_render_with_their_detail(
-        self, frame: ErrorFrame
+        self, frame: ErrorFrame, public_message: str
     ) -> None:
         assert await _public([frame]) == [
-            PublicEvent("error", {"message": frame.message, "detail": frame.detail})
+            PublicEvent("error", {"message": public_message, "detail": frame.detail})
         ]
+
+    async def test_withheld_error_text_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        frame = ErrorFrame(message="upstream said: 502", detail={"exc_class": "TensorZeroError"})
+        with caplog.at_level(logging.WARNING, logger="t0_agents.wire.stages"):
+            await _public([frame])
+
+        [record] = caplog.records
+        assert "TensorZeroError" in record.getMessage()
+        assert "upstream said: 502" in record.getMessage()
 
     async def test_a_consumer_synthesised_bare_error_frame_still_renders(self) -> None:
         """The drop keys on the positive stamp, never on a missing
@@ -858,11 +923,20 @@ class TestPublicAllowlist:
             },
         )
 
-    async def test_a_malformed_schema_degrades_to_an_empty_object(self) -> None:
+    @pytest.mark.parametrize(
+        "schema_json",
+        [
+            pytest.param("{not json", id="malformed"),
+            pytest.param('{"a":' * 100_000 + "1" + "}" * 100_000, id="too-deep"),
+        ],
+    )
+    async def test_a_malformed_schema_degrades_to_an_empty_object(
+        self, schema_json: str
+    ) -> None:
         [event] = await _public(
             [
                 ElicitationRequestFrame(
-                    id="e1", message="?", response_type=None, schema_json="{not json"
+                    id="e1", message="?", response_type=None, schema_json=schema_json
                 )
             ]
         )

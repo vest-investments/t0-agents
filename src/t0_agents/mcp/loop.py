@@ -6,7 +6,7 @@ through the optional ``episode_id`` (which TensorZero uses to group inferences
 in ClickHouse for analytics and feedback).
 
 Both ``execute_tool_calls`` (sequential) and ``execute_tool_calls_parallel``
-(concurrent via ``asyncio.gather``) share the same per-call helper
+(concurrent via an ``asyncio.TaskGroup``) share the same per-call helper
 ``_execute_single_tool_call``, so the error contract — null arguments,
 ``ToolError``, ``McpError`` (including timeouts), and any other
 ``Exception`` — is identical across the two execution strategies.
@@ -18,6 +18,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -36,6 +37,7 @@ from tensorzero.types import ChatInferenceResponse, TensorZeroError
 
 from t0_agents.core.exceptions import T0AgentsFatalError
 from t0_agents.core.turn_engine import (
+    MAX_RAW_BYTES,
     RECOVERABLE_INFERENCE_PATTERNS,
     RECOVERABLE_INFERENCE_STATUS_CODES,
     TurnState,
@@ -52,6 +54,7 @@ from t0_agents.core.turn_engine import (
     salvage_tool_arguments,
     seed_messages,
     strip_thoughts,
+    truncate_utf8,
     validate_run_inputs,
 )
 from t0_agents.core.types import (
@@ -164,8 +167,10 @@ async def _execute_single_tool_call(
       dispatches with the recovered dict (WARNING, sizes only); anything
       else → ``ToolResult`` with an ``"ERROR: invalid JSON arguments..."``
       payload that the LLM can read on the next turn and (potentially)
-      retry from.  The streaming assembler applies the same rule before
-      its rebuild, so both loops accept and refuse the same inputs.
+      retry from, carrying the raw string cut at
+      :data:`~t0_agents.core.turn_engine.MAX_RAW_BYTES`.  The streaming
+      assembler applies the same rule before its rebuild, so both loops
+      accept and refuse the same inputs.
     * ``ToolError`` (the tool itself raised) → ``"ERROR: tool execution
       failed: <e>"``.
     * ``McpError`` (MCP protocol error, including timeout code
@@ -204,8 +209,14 @@ async def _execute_single_tool_call(
     if arguments is None:
         salvaged = salvage_tool_arguments(block.raw_arguments)
         if salvaged is None:
-            logger.error("Tool %r: invalid JSON arguments: %s", name, block.raw_arguments)
-            return _error(f"ERROR: invalid JSON arguments from LLM: {block.raw_arguments}")
+            shown, _ = truncate_utf8(block.raw_arguments, MAX_RAW_BYTES)
+            logger.error(
+                "Tool %r: invalid JSON arguments (%d chars): %s",
+                name,
+                len(block.raw_arguments),
+                shown,
+            )
+            return _error(f"ERROR: invalid JSON arguments from LLM: {shown}")
         logger.warning(
             "Tool %r: salvaged tool-call JSON arguments "
             "(%d chars parsed, %d trailing chars discarded)",
@@ -276,6 +287,7 @@ async def _execute_tool_calls_detailed(
     timeout: float | None = 30.0,
     *,
     parallel: bool = False,
+    max_parallel: int | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> list[_ToolOutcome]:
     """Execute every ``ToolCall`` in ``content_blocks`` and return each full
@@ -284,19 +296,34 @@ async def _execute_tool_calls_detailed(
     Shared core behind the public ``execute_tool_calls`` /
     ``execute_tool_calls_parallel`` (which project to ``.result``) and the
     streaming loop (which also reads ``.structured``). ``parallel`` dispatches
-    via ``asyncio.gather`` for I/O-bound tools; non-``ToolCall`` blocks are
-    skipped.
+    concurrently for I/O-bound tools, with at most ``max_parallel`` calls in
+    flight when it is set; non-``ToolCall`` blocks are skipped.
+
+    A call that raises past the per-call error contract (a
+    :class:`~t0_agents.core.exceptions.T0AgentsFatalError`, such as a
+    guardrail's hard block) cancels the round's other calls and propagates
+    as itself, not wrapped in an ``ExceptionGroup``.
     """
     tool_calls = [b for b in content_blocks if isinstance(b, ToolCall)]
     if not tool_calls:
         return []
     if parallel:
-        return await asyncio.gather(
-            *[
-                _execute_single_tool_call(tool_provider, tc, timeout, progress_callback)
-                for tc in tool_calls
-            ]
+        slot: AbstractAsyncContextManager[Any] = (
+            asyncio.Semaphore(max_parallel) if max_parallel is not None else nullcontext()
         )
+
+        async def dispatch(tc: ToolCall) -> _ToolOutcome:
+            async with slot:
+                return await _execute_single_tool_call(
+                    tool_provider, tc, timeout, progress_callback
+                )
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(dispatch(tc)) for tc in tool_calls]
+        except ExceptionGroup as failed:
+            raise failed.exceptions[0] from None
+        return [task.result() for task in tasks]
     return [
         await _execute_single_tool_call(tool_provider, tc, timeout, progress_callback)
         for tc in tool_calls
@@ -334,12 +361,11 @@ async def execute_tool_calls_parallel(
     *,
     progress_callback: ProgressCallback | None = None,
 ) -> list[ToolResult]:
-    """Execute ``ToolCall`` blocks concurrently via ``asyncio.gather``.
+    """Execute ``ToolCall`` blocks concurrently.
 
     Useful when an inference response contains multiple ``ToolCall`` blocks and
     the underlying tools are I/O-bound. The returned list preserves the input
-    order of the ``ToolCall`` blocks (``asyncio.gather`` returns results in the
-    order of its arguments, regardless of completion order).
+    order of the ``ToolCall`` blocks, regardless of completion order.
     ``progress_callback`` notifications from concurrent tools interleave; the
     block id tags each one.
     """
@@ -363,6 +389,7 @@ async def run_agent(
     max_turns: int = 20,
     tool_timeout: float | None = 30.0,
     parallel_tools: bool = False,
+    max_parallel_tools: int | None = None,
     terminal_tools: tuple[str, ...] = (),
     replay_thoughts: bool = False,
     dryrun: bool = False,
@@ -418,8 +445,11 @@ async def run_agent(
             allows, which is what elicitation-capable tools need while a
             human deliberates. Note: FastMCP's docs flag that timeout only
             applies to foreground execution.
-        parallel_tools: If ``True``, dispatch tool calls via ``asyncio.gather``
+        parallel_tools: If ``True``, dispatch tool calls concurrently
             (``execute_tool_calls_parallel``); otherwise sequential.
+        max_parallel_tools: Under ``parallel_tools``, the most tool calls
+            of one round in flight at once; the rest wait for a slot.
+            ``None`` (the default) dispatches the whole round at once.
         terminal_tools: Tool names or :mod:`fnmatch` globs whose execution
             completes the assistant's reply.  A round calling only these,
             with no errored result and text of its own, ends the loop
@@ -539,6 +569,7 @@ async def run_agent(
         system=system,
         system_arguments=system_arguments,
         entry_point="run_agent",
+        max_parallel_tools=max_parallel_tools,
     )
 
     mcp_tools = await tool_provider.list_tools() if tool_provider is not None else []
@@ -645,6 +676,7 @@ async def run_agent(
             response.content,
             tool_timeout,
             parallel=parallel_tools,
+            max_parallel=max_parallel_tools,
             progress_callback=progress_callback,
         )
         await complete_tool_round(

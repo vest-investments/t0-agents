@@ -14,6 +14,7 @@ parallel execution, and the full error contract (``ToolError`` / ``McpError`` /
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, cast
 from uuid import uuid4
 
@@ -26,11 +27,12 @@ from mcp.types import ContentBlock, ErrorData, TextContent
 from mcp.types import Tool as MCPTool
 from tensorzero import AsyncTensorZeroGateway, Text, Thought, ToolCall
 
-from t0_agents.core.exceptions import MaxTurnsExceededError
+from t0_agents.core.exceptions import GuardrailBlockedError, MaxTurnsExceededError
 from t0_agents.core.middleware.builtins import (
     _CumulativeUsage,
     _UsageRollupToolProvider,
 )
+from t0_agents.core.turn_engine import MAX_RAW_BYTES
 from t0_agents.core.types import ToolCallUsage, ToolProvider
 from t0_agents.guardrails.base import GuardrailContext
 from t0_agents.guardrails.runtime import GuardedToolProvider
@@ -186,6 +188,22 @@ class TestExecuteToolCalls:
         assert "{not valid json" in results[0].result
         # Verify call_tool was NOT invoked when arguments is None.
         assert client.call_tool_invocations == []
+
+    async def test_oversized_invalid_arguments_are_cut_in_the_result_and_the_log(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        raw = "{" + "x" * 200_000
+        with caplog.at_level(logging.ERROR, logger="t0_agents.mcp.loop"):
+            [result] = await execute_tool_calls(
+                cast(Client[Any], FakeMCPClient(call_results={})),
+                [_tool_call(null_args=True, raw_arguments=raw)],
+            )
+
+        assert result.result.startswith("ERROR: invalid JSON arguments from LLM: {xxx")
+        assert len(result.result.encode()) < MAX_RAW_BYTES + 100
+        [record] = caplog.records
+        assert "200001 chars" in record.getMessage()
+        assert len(record.getMessage()) < MAX_RAW_BYTES + 100
 
     async def test_arguments_none_with_closing_noise_is_salvaged(self) -> None:
         """A complete object plus a trailing ``}`` is dispatched with the
@@ -351,6 +369,61 @@ class TestExecuteToolCallsParallel:
         assert results[0].result == "5"
         assert results[1].result.startswith("ERROR: tool execution failed:")
         assert "greet failed" in results[1].result
+
+
+    async def test_max_parallel_bounds_the_calls_in_flight(self) -> None:
+        in_flight = 0
+        peak = 0
+
+        async def track(name: str | None) -> None:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.01)
+            in_flight -= 1
+
+        client = FakeMCPClient(call_results={"add": _make_result(data=5)}, side_effect=track)
+        outcomes = await _execute_tool_calls_detailed(
+            cast(Client[Any], client),
+            [_tool_call(call_id=f"c{i}") for i in range(7)],
+            parallel=True,
+            max_parallel=3,
+        )
+
+        assert [o.result.id for o in outcomes] == [f"c{i}" for i in range(7)]
+        assert peak == 3
+
+
+    async def test_a_fatal_call_cancels_its_siblings(self) -> None:
+        cancelled: list[str] = []
+
+        async def add_blocks(name: str | None) -> None:
+            if name != "add":
+                return
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.append("add")
+                raise
+
+        client = FakeMCPClient(
+            call_results={
+                "add": _make_result(data=5),
+                "greet": GuardrailBlockedError("blocked"),
+            },
+            side_effect=add_blocks,
+        )
+        with pytest.raises(GuardrailBlockedError, match="blocked"):
+            await _execute_tool_calls_detailed(
+                cast(Client[Any], client),
+                [
+                    _tool_call(name="add", raw_name="add", call_id="c1"),
+                    _tool_call(name="greet", raw_name="greet", call_id="c2"),
+                ],
+                parallel=True,
+            )
+
+        assert cancelled == ["add"]
 
 
 class TestExecuteToolCallsDetailed:

@@ -65,6 +65,7 @@ from tensorzero.generated_types import (
 )
 
 from t0_agents.core.conversation import ConversationSummary
+from t0_agents.core.turn_engine import CORRECTIVE_RETRY_PREFIX
 from t0_agents.memory.base import MemoryRecord
 
 logger = logging.getLogger(__name__)
@@ -570,8 +571,21 @@ def _stored_message_text(msg: Any) -> str:
     ``content`` (a legacy row shape) is returned as-is.  A tool-call-only
     or tool-result-only message — an intermediate step of an agent loop —
     yields ``""``, which is what lets a caller tell a message the user
-    typed from one the loop generated.
+    typed from one the loop generated.  So does the corrective message the
+    loop sends after the gateway rejects a tool call.
     """
+    if _is_corrective_retry(msg):
+        return ""
+    return _joined_text(msg)
+
+
+def _is_corrective_retry(msg: Any) -> bool:
+    return getattr(msg, "role", None) == "user" and _joined_text(msg).startswith(
+        CORRECTIVE_RETRY_PREFIX
+    )
+
+
+def _joined_text(msg: Any) -> str:
     content = getattr(msg, "content", None)
     if isinstance(content, str):
         return content
@@ -631,9 +645,19 @@ def _round_input_tail(stored_input: Any) -> StoredInputMessage | None:
 
     Under an accumulating episode that is either the message that started
     the turn or the tool results of the previous round, and it is the one
-    message of the input no earlier round has already contributed.
+    message of the input no earlier round has already contributed.  A
+    round the gateway rejected and the loop retried left no row of its
+    own, so its retry's input ends on corrective pairs (an empty assistant
+    turn and the corrective user message); they are skipped to reach that
+    message.
     """
-    messages = getattr(stored_input, "messages", None) or []
+    messages = list(getattr(stored_input, "messages", None) or [])
+    while messages and _is_corrective_retry(messages[-1]):
+        messages.pop()
+        if messages and getattr(messages[-1], "role", None) == "assistant" and not getattr(
+            messages[-1], "content", None
+        ):
+            messages.pop()
     if not messages:
         return None
     last = messages[-1]
@@ -768,7 +792,7 @@ def _stored_tool_call_to_runtime(
     parsed: dict[str, Any] | None
     try:
         decoded = json.loads(raw_args) if raw_args else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         parsed = None
     else:
         parsed = decoded if isinstance(decoded, dict) else None
@@ -827,7 +851,7 @@ def _output_to_content_blocks(output: Any) -> list[Any]:
             else:
                 try:
                     decoded = json.loads(raw_args) if raw_args else None
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, RecursionError):
                     parsed = None
                 else:
                     parsed = decoded if isinstance(decoded, dict) else None
