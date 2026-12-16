@@ -59,7 +59,6 @@ from t0_agents.wire import (
 )
 from t0_agents.wire.stages import (
     MAX_ARG_BYTES,
-    PUBLIC_ERROR_MESSAGE,
     as_terminal_safe,
     project,
     public_allowlist,
@@ -816,7 +815,7 @@ class TestPublicAllowlist:
         [
             pytest.param(
                 ErrorFrame(message="TimeoutError", detail={"exc_class": "TimeoutError"}),
-                PUBLIC_ERROR_MESSAGE,
+                "run_failed",
                 id="generic",
             ),
             pytest.param(
@@ -824,7 +823,7 @@ class TestPublicAllowlist:
                     message='Error from provider: 400 {"key": "sk-123", "url": "http://10.0.0.7"}',
                     detail={"exc_class": "TensorZeroError"},
                 ),
-                PUBLIC_ERROR_MESSAGE,
+                "run_failed",
                 id="upstream-text",
             ),
             pytest.param(
@@ -840,7 +839,7 @@ class TestPublicAllowlist:
                     message="Run was cancelled before completion",
                     detail={"exc_class": "RunCancelledError"},
                 ),
-                PUBLIC_ERROR_MESSAGE,
+                "run_failed",
                 id="cancelled",
             ),
             pytest.param(
