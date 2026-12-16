@@ -436,7 +436,7 @@ class _ServerHandle:
         A dead session heals here: on either session-loss shape (see
         :meth:`call`) the client is rebuilt and the list re-fetched,
         exactly once.  Listing is read-only, so unlike
-        :meth:`call` the retry is safe on *every* shape — none of the
+        :meth:`call` the retry is safe on either shape — none of the
         "the call MAY have executed" caution applies here.  Recovery runs
         *before* :meth:`MCPRuntime.list_tools` degrades to the
         last-known list, and a failed retry propagates so that
