@@ -180,6 +180,7 @@ class StreamingAgentLoop:
             system=system,
             system_arguments=system_arguments,
             entry_point="StreamingAgentLoop.stream",
+            max_parallel_tools=max_parallel_tools,
         )
         mcp_tools = (
             await tool_provider.list_tools() if tool_provider is not None else []

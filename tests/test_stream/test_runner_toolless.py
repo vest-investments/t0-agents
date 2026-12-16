@@ -145,6 +145,21 @@ class TestStreamingLoopToolless:
             ):
                 pass
 
+    async def test_streaming_loop_zero_max_parallel_tools_raises_before_inference(
+        self,
+    ) -> None:
+        fake_t0 = FakeT0(responses=[])
+        with pytest.raises(ValueError, match="max_parallel_tools"):
+            async for _ in StreamingAgentLoop().stream(
+                cast(AsyncTensorZeroGateway, fake_t0),
+                None,
+                "hello",
+                "agent",
+                max_parallel_tools=0,
+            ):
+                pass
+        assert fake_t0.calls == []
+
     async def test_streaming_loop_empty_function_name_raises_value_error(
         self,
     ) -> None:

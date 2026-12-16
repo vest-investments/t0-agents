@@ -91,15 +91,18 @@ def validate_run_inputs(
     system: str | None,
     system_arguments: dict[str, Any] | None,
     entry_point: str,
+    max_parallel_tools: int | None = None,
 ) -> None:
     """Reject invalid run-input combinations before any I/O.
 
     Raises ``ValueError`` when both ``system`` and ``system_arguments``
     are set, when ``system_arguments`` is combined with ``model_name``
-    (the functionless passthrough has no system template), or when
+    (the functionless passthrough has no system template), when
     ``user_message`` / the routing target are left at their empty
-    defaults.  ``entry_point`` names the caller in the last message so
-    each loop keeps its historical error text.
+    defaults, or when ``max_parallel_tools`` is below 1, which would
+    leave every call of a round waiting for a slot forever.
+    ``entry_point`` names the caller in the messages so each loop keeps
+    its historical error text.
     """
     if system is not None and system_arguments is not None:
         raise ValueError(
@@ -119,6 +122,11 @@ def validate_run_inputs(
             "routing target: `function_name` or `model_name`. The `\"\"` "
             "defaults exist only as a Python-syntax workaround so "
             "`tool_provider` can default to `None` at position 2."
+        )
+    if max_parallel_tools is not None and max_parallel_tools < 1:
+        raise ValueError(
+            f"`{entry_point}` requires `max_parallel_tools` of at least 1 or None, "
+            f"got {max_parallel_tools}."
         )
 
 

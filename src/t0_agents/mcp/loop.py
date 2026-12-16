@@ -569,6 +569,7 @@ async def run_agent(
         system=system,
         system_arguments=system_arguments,
         entry_point="run_agent",
+        max_parallel_tools=max_parallel_tools,
     )
 
     mcp_tools = await tool_provider.list_tools() if tool_provider is not None else []

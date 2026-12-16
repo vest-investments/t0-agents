@@ -136,6 +136,16 @@ class TestRunAgentToolless:
                 "",
             )
 
+    async def test_run_agent_zero_max_parallel_tools_raises_before_inference(
+        self,
+    ) -> None:
+        t0 = FakeT0([])
+        with pytest.raises(ValueError, match="max_parallel_tools"):
+            await run_agent(
+                cast(AsyncTensorZeroGateway, t0), None, "hello", "agent", max_parallel_tools=0
+            )
+        assert t0.calls == []
+
     async def test_run_agent_toolless_with_spy_client_passed_in(self) -> None:
         """Sanity flip-side: when the spy is passed as ``tool_provider``,
         the loop *does* hit ``list_tools`` (so the spy raises). Anchors the
