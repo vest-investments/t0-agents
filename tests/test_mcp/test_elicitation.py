@@ -18,9 +18,12 @@ from fastmcp.exceptions import ToolError
 from mcp import McpError
 from tensorzero import ToolCall
 
+from t0_agents.core.exceptions import T0AgentsError
 from t0_agents.mcp import execute_tool_calls
 from t0_agents.mcp.elicitation import auto_approve_handler, auto_decline_handler
+from t0_agents.mcp.runtime import MCPRuntime
 from tests.server import mcp
+from tests.test_mcp.test_runtime import _approve_handler, _elicit_server, _spec
 
 # --- Smoke tests -----------------------------------------------------------
 
@@ -337,9 +340,6 @@ async def test_pooled_elicit_client_dispatches_through_the_latest_view() -> None
     first-view binding sends every later elicit to a handler whose owner is
     long settled: the prompt is silently dropped and the answer is awaited
     where nothing can resolve it."""
-    from t0_agents.mcp.runtime import MCPRuntime
-    from tests.test_mcp.test_runtime import _approve_handler, _elicit_server, _spec
-
     spec = _spec(_elicit_server(), namespace="svc", elicits=True)
     async with MCPRuntime([spec]) as runtime:
         log_1: list[str] = []
@@ -368,10 +368,6 @@ async def test_a_second_handler_cannot_rebind_a_client_with_a_call_in_flight() -
     must be refused: rebinding there would send the first call's
     confirmation to the newcomer.  More calls from the same view are
     still admitted, and the in-flight call keeps its own handler."""
-    from t0_agents.core.exceptions import T0AgentsError
-    from t0_agents.mcp.runtime import MCPRuntime
-    from tests.test_mcp.test_runtime import _approve_handler, _spec
-
     gate = asyncio.Event()
     server: FastMCP[Any] = FastMCP("gated-elicit")
 
