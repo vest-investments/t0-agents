@@ -1949,6 +1949,24 @@ class TestConversationView:
             with pytest.raises(ToolError):
                 await view.call_tool("svc_order", {})
 
+    async def test_a_handlerless_view_never_inherits_the_last_handler(
+        self,
+    ) -> None:
+        """A view opened without a handler still leases its conversation's
+        client with its own trampoline, so it takes the slot over and its
+        elicit fails loud instead of reaching the previous view's handler."""
+        spec = _spec(_elicit_server(), namespace="svc", elicits=True)
+        async with MCPRuntime([spec]) as runtime:
+            log: list[str] = []
+            first = runtime.for_conversation(
+                "conv-a", elicitation_factory=lambda: _approve_handler("first", log)
+            )
+            await first.call_tool("svc_order", {})
+            bare = runtime.for_conversation("conv-a")
+            with pytest.raises(ToolError):
+                await bare.call_tool("svc_order", {})
+        assert log == ["first"]
+
     async def test_surprise_elicit_on_handlerless_pooled_client_fails_loud(
         self,
     ) -> None:
