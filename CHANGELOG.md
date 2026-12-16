@@ -4,6 +4,73 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.16.0] — 2026-12-16
+
+### Added
+
+- **`max_parallel_tools`.**  Under `parallel_tools=True`, the most tool
+  calls of one round in flight at once; the rest wait for a slot.  Set
+  it on `AgentConfig`, `@app.agent(...)` or `run_agent(...)`.  A value
+  below 1 is refused before any inference, and the default `None` still
+  dispatches the whole round at once
+  ([Concurrency](docs/concurrency.md)).
+- **`pool_max_per_identity`**, on `App` and `MCPRuntime`, bounds the
+  calls one credential overlay may have in flight across its pooled
+  clients.  At the cap that identity's next call raises
+  `ConfigurationError` and every other identity carries on.  Unbounded
+  by default ([Multi-tenant](docs/glow/multi-tenant.md)).
+- **`with_status(..., known_tools=...)`.**  Given the names a run
+  advertised, only a call naming one of them gets a `"Calling …"` hint
+  ([Wire contract](docs/wire.md)).
+- **`wire.PUBLIC_ERROR_MESSAGE`**, the text that replaces a
+  library-built failure's message on the public wire (see Changed).
+
+### Changed
+
+- **`public_allowlist` renders a library-built error as `run_failed`**
+  unless its message is already a bare token, such as
+  `max_turns_exceeded`.  The original text is logged at WARNING, and
+  `detail` and consumer-written messages are unchanged
+  ([Wire contract](docs/wire.md)).
+- **`as_terminal_safe` ends at its first terminal frame.**  Wrap each
+  run's frames, not a stream that carries several runs.
+- **A tool call that aborts the run cancels the round's other calls**
+  under `parallel_tools=True`; they used to keep running.  The error,
+  such as `GuardrailBlockedError`, still propagates as itself.
+- **A bare HTTP 400 from an MCP server no longer rebuilds the client at
+  once.**  It propagates like any other HTTP error, and the next call
+  rebuilds the client and is sent once.  If no call follows,
+  `MCPRuntime.aclose()` can raise the stored error
+  ([Session loss](docs/error-handling.md#session-loss)).
+- **Two `Conversation` objects on one `id` no longer swap elicitation
+  handlers mid-call.**  While a call from one is in flight, a call from
+  the other raises `T0AgentsError`
+  ([Multi-tenant](docs/glow/multi-tenant.md)).
+- **`Agent.invoke` and `Conversation.send` raise `TypeError`** for a
+  message that is not a `str`.
+
+### Fixed
+
+- **Deeply nested JSON no longer crashes a run or a reload.**  Tool
+  arguments, stored tool calls and structured output nested too deeply
+  to decode now take the same path as malformed JSON.
+- **`load_transcript` and `list_conversations` leave out the corrective
+  message** the loop sends when the gateway rejects a tool call.
+  `load_history` still replays it ([Memory](docs/memory.md)).
+- **A failed connect no longer discards a pooled client another call is
+  still connecting**, which left that client open after `aclose()`.
+
+### Security
+
+- A pending elicitation can no longer be routed to another caller's
+  handler on the same pooled client.
+- Exception text, which can quote an upstream service's error body, no
+  longer reaches the public wire as an error message.
+- Invalid tool arguments echoed to the model and the log are cut at
+  16 KiB.
+- `max_parallel_tools` and `pool_max_per_identity` bound the load one
+  model response or one identity can cause.  Both are off by default.
+
 ## [2.15.0] — 2026-11-18
 
 ### Added
