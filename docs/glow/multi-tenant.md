@@ -90,6 +90,16 @@ in-flight clients fails loud rather than tearing one down under a live
 call).  Tune via `MCPRuntime(pool_idle_ttl=..., pool_max_size=...)` if
 you construct the runtime directly.
 
+An entry with a call in flight can never be evicted, so one identity
+holding many conversations, each waiting on a slow call or a human,
+could fill the pool alone.  `App(pool_max_per_identity=N)` (or the same
+`MCPRuntime` parameter) bounds the calls one identity may have in flight
+across all its pooled clients; at the cap that identity's next call
+raises `ConfigurationError` and every other identity carries on.  It
+counts identities by their `conversation(auth=...)` fingerprint (or
+`ServerCredentials(key=...)`); servers called without an overlay are not
+counted.  Unbounded by default.
+
 ### Credential rotation
 
 Rotation needs no plumbing: reopening `conversation(id=..., auth=...)`
@@ -115,6 +125,12 @@ servers — routing by construction, not by bookkeeping.
   (self-consistent Requested/Resolved pairing).
 - `conv.elicitation_handler` is rebindable between turns; the client's
   trampoline re-resolves it at elicit time.
+- Two `Conversation` objects on one `id` share that conversation's
+  client.  While a call from one is in flight, a call from the other
+  raises `T0AgentsError` instead of taking over the client's handler —
+  otherwise the in-flight call's prompt would reach the newcomer.  Run
+  one turn per conversation at a time; calls within one turn are not
+  affected.
 - A server that elicits **without** declaring `elicits=True` rides a
   handler-less shared client: the elicit fails loud (the client never
   advertises the capability) — it can never reach another

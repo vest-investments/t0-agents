@@ -248,6 +248,10 @@ class App:
     exactly one handler, and the App owns exactly one Client — so this is one
     resolver per App, which fits the per-tenant "one App per session/drive"
     model; multi-tenant HITL uses one App (hence one handler) per tenant.
+
+    ``pool_max_per_identity`` reaches the App-owned :class:`MCPRuntime`:
+    the calls one ``conversation(auth=...)`` identity may have in flight
+    across its pooled clients (``None``, the default, is unbounded).
     """
 
     def __init__(
@@ -262,6 +266,7 @@ class App:
         namespace: str | None = None,
         elicitation_handler: ElicitationHandler | None = None,
         usage_ledger: UsageLedger | None = None,
+        pool_max_per_identity: int | None = None,
     ) -> None:
         # Gateway sources — at most one of the three constructor forms:
         #   t0=        an already-built AsyncTensorZeroGateway (caller owns it)
@@ -328,6 +333,7 @@ class App:
         # resolver instead of auto-declining.  ``None`` keeps the
         # auto-decline default.
         self._elicitation_handler: ElicitationHandler | None = elicitation_handler
+        self._pool_max_per_identity = pool_max_per_identity
         self._exit_stack: AsyncExitStack = AsyncExitStack()
         self._client_entered: bool = False
         # Auto-build latch: True after a successful :meth:`build`, reset
@@ -1037,6 +1043,7 @@ class App:
                     self._mcp_specs,
                     local_server=self._mcp_server,
                     elicitation_handler=self._elicitation_handler,
+                    pool_max_per_identity=self._pool_max_per_identity,
                 )
                 await self._exit_stack.enter_async_context(self._owned_client)
             self._client_entered = True

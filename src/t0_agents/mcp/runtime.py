@@ -78,31 +78,17 @@ _POOL_MAX_SIZE = 1024
 # streamable_http.py `_send_session_terminated_error`.
 _SESSION_TERMINATED_CODE = 32600
 
-# A server whose SDK predates that mapping rejects an unknown session id
-# with a bare 400 instead.  Not an SDK contract but an observed server
-# behaviour seen in production, and it never reaches the
-# JSON-RPC layer — the transport raises for status first, so this shape
-# arrives as `httpx.HTTPStatusError`.
-_SESSION_REJECTED_STATUS = 400
-
-
-# The two shapes above are a server REJECTING a session it does not
-# recognise, which is what a redeploy produces.  A server that is simply
-# ABSENT for a while — scaled to zero, evicted, crash-looping past the
-# connection's patience — produces a third shape: the transport dies, so
-# fastmcp drops its session while this handle still believes it is
-# connected, and the next use raises from the `Client.session` property.
-# Matched on the message because fastmcp raises a bare `RuntimeError`;
-# the type alone would swallow unrelated bugs.
+# A transport that dies — the server absent for a while, or any non-2xx
+# answer to a POST, which the SDK raises inside the transport's task
+# group — makes fastmcp drop its session while this handle still believes
+# it is connected, and the next use raises from the `Client.session`
+# property.  Matched on the message because fastmcp raises a bare
+# `RuntimeError`; the type alone would swallow unrelated bugs.
 _CLIENT_DISCONNECTED_MESSAGE = "Client is not connected"
 
 
 def _is_session_terminated(error: McpError) -> bool:
     return error.error.code == _SESSION_TERMINATED_CODE
-
-
-def _is_session_rejected(error: httpx.HTTPStatusError) -> bool:
-    return error.response.status_code == _SESSION_REJECTED_STATUS
 
 
 def _is_client_disconnected(error: RuntimeError) -> bool:
@@ -447,10 +433,10 @@ class _ServerHandle:
         TTL-exempt fallback :meth:`MCPRuntime.list_tools` serves when
         this handle cannot answer within its deadline.
 
-        A dead session heals here: on any of the three session-loss
-        shapes (see :meth:`call`) the client is rebuilt and the list
-        re-fetched, exactly once.  Listing is read-only, so unlike
-        :meth:`call` the retry is safe on *every* shape — none of the
+        A dead session heals here: on either session-loss shape (see
+        :meth:`call`) the client is rebuilt and the list re-fetched,
+        exactly once.  Listing is read-only, so unlike
+        :meth:`call` the retry is safe on either shape — none of the
         "the call MAY have executed" caution applies here.  Recovery runs
         *before* :meth:`MCPRuntime.list_tools` degrades to the
         last-known list, and a failed retry propagates so that
@@ -467,15 +453,6 @@ class _ServerHandle:
                 "MCP session for %r terminated during tools/list; "
                 "rebuilding client and re-listing once",
                 self.key,
-            )
-        except httpx.HTTPStatusError as error:
-            if not _is_session_rejected(error):
-                raise
-            logger.warning(
-                "MCP session for %r rejected with HTTP %d during "
-                "tools/list; rebuilding client and re-listing once",
-                self.key,
-                error.response.status_code,
             )
         except RuntimeError as error:
             if not _is_client_disconnected(error):
@@ -525,21 +502,20 @@ class _ServerHandle:
         dispatched and one re-send on a rebuilt client is safe even for
         non-idempotent (order-write) tools.
 
-        A session-*rejection* carries no such attribution: the bare 400
-        tears the whole transport down, so every call in flight on this
-        handle raises it — including one the server already dispatched
-        and ran.  The two are indistinguishable from here, so the handle
-        is rebuilt (without it the dead client is reused and every later
-        call fails too) but the call is never resent.
+        A *disconnected client* — the transport died — is the safest
+        shape: fastmcp raises from the ``Client.session`` property on
+        attribute access, before any network I/O, so the request provably
+        never left the process.  One re-send on a rebuilt client is safe,
+        order writes included.
 
-        A *disconnected client* — the server was absent long enough to
-        drop the transport — is the safest of the three: fastmcp raises
-        from the ``Client.session`` property on attribute access, before
-        any network I/O, so the request provably never left the process.
-        One re-send on a rebuilt client is safe, order writes included.
-
-        Any other failure, including timeouts and mid-call stream deaths,
-        propagates: the call MAY have executed.
+        Any other failure propagates untouched: the call MAY have
+        executed.  That includes timeouts, mid-call stream deaths and an
+        ``httpx.HTTPStatusError``.  A non-2xx answer to any POST tears the
+        whole transport down, so every call in flight on this handle
+        raises it, one the server already ran included.  Its body is
+        never read, so nothing says whether the session was lost; the
+        dead client is rebuilt by the next call, through the
+        disconnected-client arm.
         """
         await self.connect()
         generation = self._generation
@@ -561,18 +537,6 @@ class _ServerHandle:
             return await self.client.call_tool(
                 name, arguments, timeout=timeout, progress_handler=progress_handler
             )
-        except httpx.HTTPStatusError as error:
-            if not _is_session_rejected(error):
-                raise
-            logger.warning(
-                "MCP session for %r rejected with HTTP %d; rebuilding "
-                "client without resending %r",
-                self.key,
-                error.response.status_code,
-                name,
-            )
-            await self.rebuild_if(generation)
-            raise
         except RuntimeError as error:
             if not _is_client_disconnected(error):
                 raise
@@ -671,7 +635,9 @@ class _PoolEntry:
     :meth:`MCPRuntime.client_counts`; ``handler_dispatch`` is the
     rebindable elicitation slot of a conversation-scoped entry (``None``
     on identity entries, which stay handler-less so a surprise elicit
-    fails loud instead of misrouting).
+    fails loud instead of misrouting); ``identity`` is the overlay's
+    :meth:`ServerCredentials.identity_key`, the key the per-identity
+    lease cap counts on (``None`` without an overlay).
     """
 
     handle: _ServerHandle
@@ -679,6 +645,7 @@ class _PoolEntry:
     active: int = 0
     conversation_scoped: bool = False
     handler_dispatch: _HandlerDispatch | None = None
+    identity: str | None = None
 
 
 class MCPRuntime:
@@ -697,7 +664,10 @@ class MCPRuntime:
     (async-closed off the lock), and at the size cap the oldest idle
     entry is evicted to make room — if every entry has a call in
     flight, acquisition fails loud rather than tearing a live client
-    down.
+    down.  ``pool_max_per_identity`` bounds the calls one credential
+    overlay can have in flight across every pooled entry, so a single
+    identity cannot hold the whole pool; at the cap only that identity's
+    acquisitions fail.  ``None`` (the default) leaves identities unbounded.
 
     ``tool_list_timeout`` bounds each handle's share of the
     :meth:`list_tools` fan-out; see that method for the degradation
@@ -712,6 +682,7 @@ class MCPRuntime:
         elicitation_handler: ElicitationHandler | None = None,
         pool_idle_ttl: float = _POOL_IDLE_TTL_SECONDS,
         pool_max_size: int = _POOL_MAX_SIZE,
+        pool_max_per_identity: int | None = None,
         tool_list_timeout: float = _TOOL_LIST_TIMEOUT_SECONDS,
     ) -> None:
         if pool_idle_ttl <= 0:
@@ -724,6 +695,11 @@ class MCPRuntime:
                 f"MCPRuntime(pool_max_size=...) must be >= 1, "
                 f"got {pool_max_size}."
             )
+        if pool_max_per_identity is not None and pool_max_per_identity < 1:
+            raise ConfigurationError(
+                f"MCPRuntime(pool_max_per_identity=...) must be >= 1 or "
+                f"None, got {pool_max_per_identity}."
+            )
         if tool_list_timeout <= 0:
             raise ConfigurationError(
                 f"MCPRuntime(tool_list_timeout=...) must be positive, "
@@ -733,6 +709,7 @@ class MCPRuntime:
         self._elicitation_handler = elicitation_handler
         self._pool_idle_ttl = pool_idle_ttl
         self._pool_max_size = pool_max_size
+        self._pool_max_per_identity = pool_max_per_identity
         self._pool: dict[tuple[str, str], _PoolEntry] = {}
         self._pool_lock = asyncio.Lock()
         # Evicted handles close in short-lived tracked tasks so a pool
@@ -1086,12 +1063,18 @@ class MCPRuntime:
         conversation-scoped entry dispatches elicitation through a
         :class:`_HandlerDispatch` rebound on every lease, so the pooled
         client — which outlives the view that minted it — always reaches
-        the acquiring view's current handler.
+        the acquiring view's current handler.  A lease whose handler
+        differs from the one a call in flight is using raises
+        :class:`T0AgentsError` instead: rebinding then would send that
+        call's pending elicitation to the newcomer.
         """
         now = time.monotonic()
         key = (base.key, identity_key)
+        identity = overlay.identity_key() if overlay is not None else None
         async with self._pool_lock:
             self._sweep_locked(now)
+            if identity is not None:
+                self._enforce_identity_cap_locked(identity)
             entry = self._pool.get(key)
             if entry is None:
                 if len(self._pool) >= self._pool_max_size:
@@ -1113,12 +1096,24 @@ class MCPRuntime:
                     handle=handle,
                     conversation_scoped=conversation_scoped,
                     handler_dispatch=dispatch,
+                    identity=identity,
                 )
                 self._pool[key] = entry
             elif (
                 entry.handler_dispatch is not None
                 and elicitation_handler is not None
             ):
+                if (
+                    entry.active
+                    and entry.handler_dispatch.handler != elicitation_handler
+                ):
+                    raise T0AgentsError(
+                        f"MCP server {base.key!r}: this conversation's "
+                        f"elicitation client has a call in flight through "
+                        f"another handler.  Concurrent turns on one "
+                        f"conversation cannot share it; retry once the "
+                        f"in-flight turn settles."
+                    )
                 entry.handler_dispatch.handler = elicitation_handler
             entry.active += 1
             entry.last_used = now
@@ -1133,8 +1128,13 @@ class MCPRuntime:
 
         Only removes the mapping when it still points at this entry —
         a concurrent re-mint under the same key must not be clobbered.
-        The dead handle closes off-path like every eviction.
+        The dead handle closes off-path like every eviction.  While
+        another lease still holds the entry nothing is dropped: that
+        lease connects the re-minted client itself, and the last lease
+        to fail discards.
         """
+        if entry.active > 1:
+            return
         if self._pool.get(key) is entry:
             del self._pool[key]
         self._schedule_close(entry.handle)
@@ -1163,6 +1163,22 @@ class MCPRuntime:
             )
         _, oldest = min(idle)
         self._schedule_close(self._pool.pop(oldest).handle)
+
+    def _enforce_identity_cap_locked(self, identity: str) -> None:
+        cap = self._pool_max_per_identity
+        if cap is None:
+            return
+        held = sum(
+            entry.active
+            for entry in self._pool.values()
+            if entry.identity == identity
+        )
+        if held >= cap:
+            raise ConfigurationError(
+                f"MCP identity pool: one identity already has {cap} calls "
+                f"in flight.  Raise MCPRuntime(pool_max_per_identity=...) "
+                f"or let its calls settle."
+            )
 
     def _schedule_close(self, handle: _ServerHandle) -> None:
         """Close an evicted handle in a tracked short-lived task."""

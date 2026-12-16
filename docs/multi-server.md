@@ -88,15 +88,15 @@ the process.  Compared to composing servers by hand:
 - **Session-loss recovery.**  A server rollout that terminates warm
   sessions is absorbed on both paths.  On a call, the runtime rebuilds
   the client and re-sends exactly once when the rejection provably
-  never dispatched (it carries that request's own id); a server whose
-  SDK predates that mapping rejects with a bare HTTP 400 instead, which
-  fails *every* call in flight on the handle — the client is still
-  rebuilt so later calls recover, but nothing is re-sent.  A server that
-  was *absent* rather than rolled breaks the handle a third way — the
-  client loses its session and raises before dispatch — and is rebuilt
-  and re-sent like the first.  On the inventory fan-out, listing is
-  read-only, so the runtime rebuilds and re-lists once on *any* of the
-  three shapes — the handle self-heals without a process restart.  See
+  never dispatched (it carries that request's own id).  A transport
+  that died — the server was *absent*, or answered a POST with an HTTP
+  error — leaves a client that raises before dispatch on its next use,
+  and is rebuilt and re-sent like the first.  The HTTP error itself
+  (including an older server SDK's bare 400 for an unknown session)
+  fails *every* call in flight on the handle and is never re-sent.  On
+  the inventory fan-out, listing is read-only, so the runtime rebuilds
+  and re-lists once on either session-loss shape — the handle self-heals
+  without a process restart.  See
   [error-handling](error-handling.md#session-loss).
 
 Authenticated mounts (`headers=`/`auth=`) and per-agent `tools=`
