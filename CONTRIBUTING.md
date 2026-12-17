@@ -177,7 +177,12 @@ every PR. If anything fails, don't submit.
 
 A pull request from a fork builds only after a maintainer comments
 `/gcbrun` on it. The build runs the pull request's own code, so a
-maintainer reads the diff before commenting.
+maintainer reads the diff first, and re-reads the head commit right
+before commenting: the comment builds whatever the head is at that
+moment. Every later push needs a new comment.
+
+Check builds hold no credentials beyond writing their own logs. A check
+can't depend on a secret, a private registry or a private package index.
 
 Report a vulnerability privately, as [SECURITY.md](SECURITY.md)
 describes, never in a pull request or an issue.
